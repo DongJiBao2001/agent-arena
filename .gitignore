@@ -1,0 +1,37 @@
+# Local environments, downloaded runtimes and Python build artifacts
+/.venv*/
+/.metagpt-src/
+/.workbuddy/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+/platform/dsh-runtime/
+/platform/_check.js
+
+# Runtime data, credentials and generated evaluation records
+/.secrets/
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+*.db
+*.db-*
+*.sqlite*
+/agentscope_data/
+/logs/
+/platform/results/
+/platform/resources/
+/platform/memory_store.json
+/platform/knowledge/*
+!/platform/knowledge/company-facts.json
+
+# Ship the built-in examples. Skills installed locally stay local.
+/platform/skills/*
+!/platform/skills/data-analyst/
+!/platform/skills/report-writer/
+/platform/skills/data-analyst/*
+/platform/skills/report-writer/*
+!/platform/skills/data-analyst/SKILL.md
+!/platform/skills/report-writer/SKILL.md

@@ -1,0 +1,670 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>统一对比面板 - Agent Framework Arena</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<style>
+:root{
+  --bg:#f7f7f5;--card:#ffffff;--border:#e3e1da;--text:#2c2c2a;--muted:#5f5e5a;
+  --purple:#534ab7;--purple-bg:#eeedfe;--teal:#0f6e56;--teal-bg:#e1f5ee;
+  --blue:#185fa5;--blue-bg:#e6f1fb;--amber:#854f0b;--amber-bg:#faeeda;
+  --red:#a32d2d;--red-bg:#fcebeb;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);font-size:14px;line-height:1.6}
+.wrap{max-width:1280px;margin:0 auto;padding:24px 20px 60px}
+header{display:flex;align-items:baseline;gap:12px;margin-bottom:6px;flex-wrap:wrap}
+h1{font-size:20px;font-weight:500}
+.sub{color:var(--muted);font-size:13px;margin-bottom:20px}
+a.nav{color:var(--purple);text-decoration:none;font-size:13px;border:1px solid var(--purple);border-radius:8px;padding:4px 14px}
+a.nav:hover{background:var(--purple-bg)}
+.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:18px;margin-bottom:16px}
+h2.sec{font-size:15px;font-weight:500;margin:22px 0 10px}
+.filters{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end}
+.filters label{display:block;font-size:12px;font-weight:500;margin-bottom:4px}
+select,input[type=text]{border:1px solid var(--border);border-radius:8px;padding:7px 10px;font:inherit;background:#fff;color:var(--text)}
+select{min-width:200px}
+button.refresh{background:var(--purple);color:#fff;border:none;border-radius:8px;padding:8px 22px;font-size:13px;font-weight:500;cursor:pointer}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:16px}
+.kpi{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px 16px}
+.kpi .v{font-size:22px;font-weight:500;color:var(--purple)}
+.kpi .l{font-size:12px;color:var(--muted)}
+.kpi .s{font-size:11px;color:var(--muted);margin-top:2px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{font-size:12px;color:var(--muted);font-weight:500;text-align:right;padding:8px 10px;border-bottom:1px solid var(--border);cursor:pointer;user-select:none;white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+th:hover{color:var(--purple)}
+th .arr{font-size:10px}
+td{padding:8px 10px;border-bottom:1px solid var(--bg);text-align:right;font-variant-numeric:tabular-nums}
+tr.fwrow{cursor:pointer}
+tr.fwrow:hover{background:var(--purple-bg)}
+tr.fwrow.sel{background:var(--purple-bg)}
+td .name{font-weight:500}
+td .best{color:var(--amber);font-size:11px;margin-left:4px}
+.rate{display:inline-block;min-width:44px}
+.rate.good{color:var(--teal)}
+.rate.bad{color:var(--red)}
+.bar-cell{position:relative;min-width:110px}
+.bar-cell i{position:absolute;left:0;top:20%;bottom:20%;background:var(--purple-bg);border-radius:3px;z-index:0}
+.bar-cell span{position:relative;z-index:1}
+.charts{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.chart-box{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px}
+.chart-box h3{font-size:13px;font-weight:500;margin-bottom:10px}
+.chart-box .cv{position:relative;height:300px}
+.detail-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.detail-head h3{font-size:14px;font-weight:500}
+.detail-head .m{font-size:12px;color:var(--muted)}
+.samples{max-height:260px;overflow:auto;margin-top:10px}
+.samples table{font-size:12px}
+.samples td{padding:5px 10px}
+.ok-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--teal)}
+.err-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--red)}
+.hint{font-size:12px;color:var(--muted);margin-top:8px}
+.status{padding:30px;text-align:center;color:var(--muted)}
+.spin{display:inline-block;width:16px;height:16px;border:2px solid var(--purple-bg);border-top-color:var(--purple);border-radius:50%;animation:sp 1s linear infinite;vertical-align:-3px;margin-right:8px}
+@keyframes sp{to{transform:rotate(360deg)}}
+.empty{color:var(--muted);font-size:13px;padding:20px;text-align:center}
+.tabs{display:flex;gap:8px;margin:4px 0 16px}
+.tab{border:1px solid var(--border);background:var(--card);border-radius:8px;padding:7px 18px;font-size:13px;cursor:pointer;color:var(--muted)}
+.tab.on{border-color:var(--purple);background:var(--purple-bg);color:var(--purple);font-weight:500}
+tr.trow{cursor:pointer}
+tr.trow:hover{background:var(--purple-bg)}
+tr.trow.sel{background:var(--purple-bg)}
+.taskcell{max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+.tstep{display:flex;gap:8px;align-items:baseline;font-size:12px;padding:5px 0;border-bottom:1px solid var(--bg)}
+.tstep .n{background:var(--purple-bg);color:var(--purple);border-radius:4px;padding:0 6px;font-weight:500;flex-shrink:0}
+.tstep.tool .n{background:var(--amber-bg);color:var(--amber)}
+.tstep details{flex:1}
+.tstep summary{cursor:pointer}
+.tstep pre{white-space:pre-wrap;font-size:11px;background:var(--bg);border-radius:6px;padding:6px;margin-top:4px;max-height:200px;overflow:auto}
+.tbar{height:6px;border-radius:3px;background:var(--purple-bg);position:relative;margin:2px 0 6px}
+.tbar i{position:absolute;left:0;top:0;bottom:0;background:var(--purple);border-radius:3px}
+.tmeta{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.tmeta .badge{font-size:12px;border-radius:6px;padding:2px 8px;background:var(--blue-bg);color:var(--blue)}
+.tmeta .badge.k{background:var(--teal-bg);color:var(--teal)}
+.tmeta .badge.err{background:var(--red-bg);color:var(--red)}
+.tmeta .badge.mw{background:var(--purple-bg);color:var(--purple)}
+.mechanism-tags{display:flex;flex-wrap:wrap;gap:4px;margin:4px 0}
+.mechanism-tag{font-size:11px;line-height:1.5;border-radius:4px;padding:1px 6px;background:#e9eff8;color:#28476e}
+.answerbox{white-space:pre-wrap;font-size:13px;border:1px solid var(--border);border-radius:8px;padding:12px;max-height:300px;overflow:auto;margin-top:10px;background:#fff}
+.tracewrap{max-height:520px;overflow:auto;margin-top:8px}
+.wf{display:flex;margin-top:10px;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:#fff}
+.wf-left{width:300px;min-width:240px;border-right:1px solid var(--border);padding:8px 0;max-height:560px;overflow:auto}
+.wf-right{flex:1;position:relative;padding:8px 12px;max-height:560px;overflow:auto}
+.wf-row{display:flex;align-items:center;height:34px;padding:0 10px;cursor:pointer;gap:6px;border-bottom:1px solid transparent}
+.wf-row:hover{background:var(--purple-bg)}
+.wf-row.sel{background:var(--purple-bg)}
+.wf-row .ic{width:14px;height:14px;flex-shrink:0;border-radius:3px}
+.wf-row .nm{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
+.wf-row .dur{font-size:11px;color:var(--muted);flex-shrink:0;font-variant-numeric:tabular-nums}
+.wf-row.lv1{padding-left:26px}
+.wf-row.lv2{padding-left:42px}
+.wf-track{position:relative;height:34px}
+.wf-bar{position:absolute;top:7px;height:20px;border-radius:4px;min-width:3px;cursor:pointer;display:flex;align-items:center;padding:0 6px;font-size:11px;color:#fff;white-space:nowrap;overflow:hidden}
+.wf-bar:hover{filter:brightness(1.1)}
+.wf-bar.sel{outline:2px solid var(--text);outline-offset:1px}
+.wf-grid{position:absolute;top:0;bottom:0;width:1px;background:var(--bg)}
+.wf-axis{position:relative;height:22px;font-size:10px;color:var(--muted);border-bottom:1px solid var(--border);margin-bottom:4px}
+.wf-axis span{position:absolute;transform:translateX(-50%)}
+.wf-detail{border-top:1px dashed var(--border);margin-top:10px;padding-top:10px}
+.wf-detail pre{white-space:pre-wrap;font-size:11px;background:var(--bg);border-radius:6px;padding:8px;margin-top:6px;max-height:220px;overflow:auto}
+.wf-legend{display:flex;gap:14px;font-size:11px;color:var(--muted);margin-top:8px;flex-wrap:wrap}
+.wf-legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+</style>
+<link rel="stylesheet" href="/static/workbench.css">
+</head>
+<body>
+<div class="arena-shell">
+  <header class="arena-nav">
+    <a class="brand" href="/#compare"><span class="brand-icon" aria-hidden="true">A</span><strong>Agent Arena</strong></a>
+    <nav class="nav-items" aria-label="工作台导航">
+      <a href="/#compare">对比工作台</a>
+      <a href="/#models">模型管理</a>
+      <a href="/#resources">资源管理</a>
+      <a href="/#datasets">评测集</a>
+      <a href="/#history">运行历史</a>
+      <a href="/dashboard" aria-current="page">分析面板</a>
+    </nav>
+  </header>
+  <main class="workspace">
+  <div class="desktop-content">
+  <div class="page-intro">
+    <h1>分析面板</h1>
+    <p>按模型、任务、挂载模式和配置查看结果。选择框架可查看趋势和逐次记录。</p>
+  </div>
+
+  <div class="card">
+    <div class="filters">
+      <div>
+        <label>模型过滤</label>
+        <select id="modelFilter"><option value="">全部模型</option></select>
+      </div>
+      <div>
+        <label>具体任务</label>
+        <select id="taskSelect" style="max-width:340px"><option value="">全部任务</option></select>
+      </div>
+      <div>
+        <label>任务关键词</label>
+        <input type="text" id="taskFilter" placeholder="如：报销 / RAG" style="width:160px">
+      </div>
+      <div>
+        <label>框架（Trace 浏览用）</label>
+        <select id="fwFilter" style="min-width:150px"><option value="">全部框架</option></select>
+      </div>
+      <div>
+        <label for="caseFilter">评测用例</label>
+        <select id="caseFilter"><option value="">全部任务</option><option value="reimbursement-v1">报销评测</option></select>
+      </div>
+      <div>
+        <label for="modeFilter">实际挂载模式</label>
+        <select id="modeFilter"><option value="">全部模式</option><option value="native">原生挂载</option><option value="egress">出口注入</option><option value="none">无挂载</option></select>
+      </div>
+      <div>
+        <label for="measurementFilter">计量口径</label>
+        <select id="measurementFilter"><option value="">全部口径</option><option value="gateway-v2">逐网关请求</option><option value="legacy">历史口径</option></select>
+      </div>
+      <div>
+        <label for="configFilter">运行配置</label>
+        <select id="configFilter" style="max-width:300px"><option value="">全部配置</option></select>
+      </div>
+      <button class="refresh" onclick="loadData()">刷新统计</button>
+      <span class="hint" id="filterInfo" style="margin:0"></span>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button type="button" class="tab on" id="tabStats" onclick="switchTab('stats')">聚合统计</button>
+    <button type="button" class="tab" id="tabTrace" onclick="switchTab('trace')">Trace 浏览</button>
+  </div>
+
+  <div id="main"><div class="card status"><span class="spin"></span>正在聚合历史数据...</div></div>
+  <div id="traceMain" style="display:none"></div>
+  </div>
+  </main>
+</div>
+
+<script>
+let DATA = null;
+let sortKey = 'avg_elapsed_s', sortAsc = true;
+let selFw = null;
+let charts = {};
+let curTab = 'stats';
+let TRACES = [];
+let tSortKey = 'ts', tSortAsc = false;
+let selTrace = null;
+const COLORS = ['#534ab7','#0f6e56','#185fa5','#854f0b','#a32d2d','#993556','#3B6D11','#0C447C','#712B13','#26215C','#085041','#5F5E5A','#BA7517'];
+
+function esc(s){const d=document.createElement('div');d.textContent=s??'';return d.innerHTML.replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
+function fmt(v,suf=''){return v==null?'—':v+suf;}
+function percent(v){return v==null?'—':Math.round(v*100)+'%';}
+function mechanismTags(tags){
+  return tags?.length ? `<div class="mechanism-tags" aria-label="运行机制">${tags.map(tag=>`<span class="mechanism-tag">${esc(tag)}</span>`).join('')}</div>` : '';
+}
+function fwLabel(id){
+  if(DATA){const f=DATA.frameworks.find(x=>x.id===id);if(f)return f.label;}
+  return id;
+}
+
+function switchTab(t){
+  curTab=t;
+  document.getElementById('tabStats').classList.toggle('on',t==='stats');
+  document.getElementById('tabTrace').classList.toggle('on',t==='trace');
+  document.getElementById('main').style.display = t==='stats'?'':'none';
+  document.getElementById('traceMain').style.display = t==='trace'?'':'none';
+  if(t==='trace') loadTraces();
+}
+
+function filterQS(){
+  const qs = new URLSearchParams();
+  const model=document.getElementById('modelFilter').value;
+  const taskExact=document.getElementById('taskSelect').value;
+  const task=document.getElementById('taskFilter').value.trim();
+  if(model) qs.set('model',model);
+  if(taskExact) qs.set('task_exact',taskExact);
+  if(task) qs.set('task',task);
+  for(const [param,id] of [['case','caseFilter'],['resource_mode','modeFilter'],['measurement','measurementFilter'],['config_id','configFilter']]){
+    const value = document.getElementById(id).value;
+    if(value) qs.set(param,value);
+  }
+  return qs;
+}
+
+async function loadData(){
+  const qs = filterQS();
+  const model = qs.get('model')||'';
+  const taskExact = qs.get('task_exact')||'';
+  const task = qs.get('task')||'';
+  const cfg = qs.get('config_id')||'';
+  document.getElementById('main').innerHTML='<div class="card status"><span class="spin"></span>正在聚合历史数据...</div>';
+  try{
+    DATA = await fetch('/api/aggregate?'+qs.toString()).then(r=>r.json());
+  }catch(e){
+    document.getElementById('main').innerHTML='<div class="card empty">加载失败：'+esc(e.message)+'</div>';return;
+  }
+  // populate model filter once
+  const mf = document.getElementById('modelFilter');
+  if(mf.options.length<=1 && DATA.models.length){
+    mf.innerHTML = '<option value="">全部模型</option>'+DATA.models.map(m=>`<option value="${esc(m)}" ${m===model?'selected':''}>${esc(m)}</option>`).join('');
+  }
+  // populate framework filter once (for trace explorer)
+  const ff = document.getElementById('fwFilter');
+  const cur=ff.value;
+  ff.replaceChildren(new Option('全部框架',''), ...DATA.frameworks.map(f=>new Option(f.label,f.id,false,f.id===cur)));
+  // populate task picker (refresh when model filter changes)
+  const ts = document.getElementById('taskSelect');
+  const sig = DATA.models.join('|')+'#'+model;
+  if(ts.dataset.sig!==sig){
+    ts.dataset.sig=sig;
+    ts.innerHTML = '<option value="">全部任务</option>'+DATA.tasks.map(t=>{
+      const short = t.task.length>46? t.task.slice(0,46)+'…' : t.task;
+      return `<option value="${esc(t.task)}" ${t.task===taskExact?'selected':''}>[${t.runs}次] ${esc(short)}</option>`;
+    }).join('');
+  }
+  const scope = taskExact? `任务「${taskExact.length>30?taskExact.slice(0,30)+'…':taskExact}」` : (task?`关键词「${task}」`:'全部任务');
+  const cf = document.getElementById('configFilter');
+  cf.replaceChildren(new Option('全部配置',''), ...(DATA.configs||[]).map(c=>{
+    const label = [`[${c.runs}批]`, c.native_requested?'请求原生':'出口/无资源', c.resources.join('、'),
+      c.middlewares.join('、'), c.prompt_known?c.id.slice(0,8):'历史 '+c.id.slice(7,15)].filter(Boolean).join(' · ');
+    return new Option(label,c.id,false,c.id===cfg);
+  }));
+  document.getElementById('filterInfo').textContent = `${scope} · 共 ${DATA.total_runs} 次运行 · ${DATA.frameworks.length} 个框架有数据`;
+  renderAll();
+  if(curTab==='trace') loadTraces();
+}
+
+function sortedFws(){
+  const fws=[...DATA.frameworks];
+  fws.sort((a,b)=>{
+    let x=a[sortKey],y=b[sortKey];
+    if(x==null&&y==null)return 0; if(x==null)return 1; if(y==null)return -1;
+    return sortAsc? x-y : y-x;
+  });
+  return fws;
+}
+function setSort(k){
+  if(sortKey===k)sortAsc=!sortAsc;else{sortKey=k;sortAsc=true;}
+  renderAll();
+}
+
+function bestOf(key,asc=true){
+  const vals=DATA.frameworks.map(f=>f[key]).filter(v=>v!=null);
+  if(!vals.length)return null;
+  return asc?Math.min(...vals):Math.max(...vals);
+}
+
+function renderAll(){
+  if(!DATA||!DATA.frameworks.length){
+    document.getElementById('main').innerHTML='<div class="card empty">暂无数据。先到工作台跑几次对比，或放宽过滤条件。</div>';return;
+  }
+  const fws=sortedFws();
+  const totalSamples=DATA.frameworks.reduce((s,f)=>s+f.runs,0);
+  const totalOk=DATA.frameworks.reduce((s,f)=>s+f.success,0);
+  const fastest=DATA.frameworks.filter(f=>f.avg_elapsed_s!=null).sort((a,b)=>a.avg_elapsed_s-b.avg_elapsed_s)[0];
+  const cheapest=DATA.frameworks.filter(f=>f.avg_tokens!=null).sort((a,b)=>a.avg_tokens-b.avg_tokens)[0];
+  const lightest=DATA.frameworks.filter(f=>f.avg_overhead_s!=null).sort((a,b)=>a.avg_overhead_s-b.avg_overhead_s)[0];
+
+  const kpis=`<div class="kpis">
+    <div class="kpi"><div class="v">${DATA.total_runs}</div><div class="l">历史运行次数</div><div class="s">${totalSamples} 条框架样本</div></div>
+    <div class="kpi"><div class="v">${totalSamples?Math.round(totalOk/totalSamples*100):0}%</div><div class="l">运行成功率</div><div class="s">${totalOk}/${totalSamples} 成功</div></div>
+    <div class="kpi"><div class="v">${fastest?fastest.avg_elapsed_s+'s':'—'}</div><div class="l">平均最快</div><div class="s">${fastest?esc(fastest.label):''}</div></div>
+    <div class="kpi"><div class="v">${cheapest?Math.round(cheapest.avg_tokens):'—'}</div><div class="l">平均最省 token</div><div class="s">${cheapest?esc(cheapest.label):''}</div></div>
+    <div class="kpi"><div class="v">${lightest?lightest.avg_overhead_s+'s':'—'}</div><div class="l">最少 LLM 外耗时</div><div class="s">${lightest?esc(lightest.label):''}</div></div>
+  </div>`;
+
+  const cols=[
+    ['label','框架',false],['runs','样本',true],['success_rate','运行成功率',true],
+    ['answer_accuracy','答案正确率',true],['resource_pass_rate','资源达标率',true],
+    ['avg_elapsed_s','平均耗时',true],['min_elapsed_s','最快一次',true],
+    ['avg_tokens','平均token',true],['avg_llm_calls','LLM调用',true],
+    ['avg_gateway_attempts','网关请求',true],['avg_tool_calls','工具执行',true],['avg_overhead_s','LLM 外耗时',true]
+  ];
+  const bests={avg_elapsed_s:bestOf('avg_elapsed_s'),avg_tokens:bestOf('avg_tokens'),avg_overhead_s:bestOf('avg_overhead_s'),success_rate:bestOf('success_rate',false)};
+  const maxElapsed=Math.max(...fws.map(f=>f.avg_elapsed_s||0),0.001);
+  const head=cols.map(([k,l])=>`<th onclick="setSort('${k}')">${l}${sortKey===k?` <span class="arr">${sortAsc?'▲':'▼'}</span>`:''}</th>`).join('');
+  const rows=fws.map(f=>{
+    const rate=f.success_rate==null?'—':Math.round(f.success_rate*100)+'%';
+    const rateCls=f.success_rate==null?'':(f.success_rate>=0.9?'good':'bad');
+    const mark=k=>bests[k]!=null&&f[k]===bests[k]&&DATA.frameworks.length>1?'<span class="best">最优</span>':'';
+    const pct=Math.round((f.avg_elapsed_s||0)/maxElapsed*100);
+    return `<tr class="fwrow ${selFw===f.id?'sel':''}" onclick="selectFw('${f.id}')">
+      <td><span class="name">${esc(f.label)}</span>${mechanismTags(f.mechanism_tags)}</td>
+      <td>${f.runs}</td>
+      <td><span class="rate ${rateCls}">${rate}</span>${mark('success_rate')}</td>
+      <td title="${f.evaluated_answers} 个评测样本">${percent(f.answer_accuracy)}</td>
+      <td title="${f.evaluated_resources} 个有资源证据的评测样本">${percent(f.resource_pass_rate)}</td>
+      <td class="bar-cell"><i style="width:${pct}%"></i><span>${fmt(f.avg_elapsed_s,'s')}</span>${mark('avg_elapsed_s')}</td>
+      <td>${fmt(f.min_elapsed_s,'s')}</td>
+      <td>${f.avg_tokens==null?'—':Math.round(f.avg_tokens)}${mark('avg_tokens')}</td>
+      <td>${fmt(f.avg_llm_calls)}</td>
+      <td>${fmt(f.avg_gateway_attempts)}</td>
+      <td>${fmt(f.avg_tool_calls)}</td>
+      <td>${fmt(f.avg_overhead_s,'s')}${mark('avg_overhead_s')}</td>
+    </tr>`;
+  }).join('');
+
+  document.getElementById('main').innerHTML = kpis +
+    `<div class="card" style="overflow-x:auto"><table><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table>
+     <div class="hint">${DATA.mixed_measurement?'当前包含两种计量口径。请选择一种以查看计量均值。':'LLM 外耗时包含初始化、工具调用和重试等待。'} 点击行查看历史趋势与逐次明细。</div></div>
+    <div class="charts">
+      <div class="chart-box"><h3>平均耗时对比（秒）</h3><div class="cv"><canvas id="chTime"></canvas></div></div>
+      <div class="chart-box"><h3>平均 token 消耗对比</h3><div class="cv"><canvas id="chTok"></canvas></div></div>
+      <div class="chart-box"><h3>成功率对比（%）</h3><div class="cv"><canvas id="chRate"></canvas></div></div>
+      <div class="chart-box"><h3>多维雷达（归一化，越靠外越好）</h3><div class="cv"><canvas id="chRadar"></canvas></div></div>
+    </div>
+    <h2 class="sec">单框架详情</h2>
+    <div class="card" id="detailCard"><div class="empty">点击上方表格中的任意框架行</div></div>`;
+  drawCharts(fws);
+  if(selFw) renderDetail(); else if(fws.length){selFw=fws[0].id;renderDetail();}
+}
+
+function destroyCharts(){Object.values(charts).forEach(c=>c.destroy());charts={};}
+
+function drawCharts(fws){
+  destroyCharts();
+  const labels=fws.map(f=>f.label);
+  const base={responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{y:{beginAtZero:true,grid:{color:'#e3e1da'}},x:{grid:{display:false},ticks:{font:{size:11},maxRotation:60,minRotation:45}}}};
+  charts.time=new Chart(document.getElementById('chTime'),{type:'bar',data:{labels,datasets:[
+    {label:'LLM 净耗时',data:fws.map(f=>f.avg_llm_time_s),backgroundColor:'#534ab7',stack:'s'},
+    {label:'LLM 外耗时',data:fws.map(f=>f.avg_overhead_s),backgroundColor:'#c9c4f0',stack:'s'},
+    {label:'总耗时（无分项）',data:fws.map(f=>f.avg_llm_time_s==null?f.avg_elapsed_s:null),backgroundColor:'#968fc5',stack:'s'}]},
+    options:{...base,plugins:{legend:{display:true,position:'bottom',labels:{font:{size:11},boxWidth:12}}},scales:{...base.scales,x:{...base.scales.x,stacked:true},y:{...base.scales.y,stacked:true}}}});
+  charts.tok=new Chart(document.getElementById('chTok'),{type:'bar',data:{labels,datasets:[{data:fws.map(f=>f.avg_tokens),backgroundColor:fws.map((_,i)=>COLORS[i%COLORS.length])}]},options:base});
+  charts.rate=new Chart(document.getElementById('chRate'),{type:'bar',data:{labels,datasets:[{data:fws.map(f=>f.success_rate==null?null:Math.round(f.success_rate*100)),backgroundColor:fws.map(f=>f.success_rate>=0.9?'#1D9E75':(f.success_rate>=0.5?'#EF9F27':'#E24B4A'))}]},
+    options:{...base,scales:{...base.scales,y:{...base.scales.y,max:100}}}});
+  // radar: normalize each metric to 0..1 (higher = better)
+  const dims=[['速度','avg_elapsed_s',true],['省token','avg_tokens',true],['成功率','success_rate',false],['低开销','avg_overhead_s',true],['少调用','avg_llm_calls',true]];
+  const norm=(f,k,lowerBetter)=>{
+    const vals=DATA.frameworks.map(x=>x[k]).filter(v=>v!=null);
+    if(f[k]==null||vals.length<2)return 0.5;
+    const mn=Math.min(...vals),mx=Math.max(...vals);
+    if(mx===mn)return 1;
+    const t=(f[k]-mn)/(mx-mn);
+    return lowerBetter? 1-t : t;
+  };
+  const top=fws.slice(0,6);
+  charts.radar=new Chart(document.getElementById('chRadar'),{type:'radar',data:{labels:dims.map(d=>d[0]),datasets:top.map((f,i)=>({
+    label:f.label,data:dims.map(([_,k,lb])=>+(norm(f,k,lb)*100).toFixed(0)),
+    borderColor:COLORS[i%COLORS.length],backgroundColor:COLORS[i%COLORS.length]+'22',pointRadius:2,borderWidth:1.5}))},
+    options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{position:'bottom',labels:{font:{size:10},boxWidth:10}}},
+      scales:{r:{min:0,max:100,ticks:{display:false},grid:{color:'#e3e1da'},pointLabels:{font:{size:11}}}}}});
+}
+
+function selectFw(id){selFw=id;renderAll();}
+
+function renderDetail(){
+  const f=DATA.frameworks.find(x=>x.id===selFw);
+  const el=document.getElementById('detailCard');
+  if(!f){el.innerHTML='<div class="empty">未选择框架</div>';return;}
+  const sm=[...f.samples].reverse();
+  const rows=sm.map(s=>`<tr>
+    <td><span class="${s.ok?'ok-dot':'err-dot'}"></span></td>
+    <td style="text-align:left">${esc(s.ts)}</td>
+    <td style="text-align:left;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.task)}</td>
+    <td>${esc(s.model)}</td>
+    <td>${fmt(s.elapsed_s,'s')}</td>
+    <td>${s.tokens==null?'—':s.tokens}</td>
+    <td>${fmt(s.llm_calls)}</td>
+    <td>${fmt(s.tool_calls)}</td>
+    <td>${fmt(s.overhead_s,'s')}</td>
+    <td style="text-align:left;color:var(--red);max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.error||'')}</td>
+  </tr>`).join('');
+  el.innerHTML=`<div class="detail-head"><div><h3>${esc(f.label)}</h3>${mechanismTags(f.mechanism_tags)}</div>
+    <span class="m">${f.runs} 次样本 · 成功 ${f.success} · 平均 ${fmt(f.avg_elapsed_s,'s')} / ${f.avg_tokens==null?'—':Math.round(f.avg_tokens)+' tok'}</span></div>
+    <div class="cv" style="position:relative;height:220px;margin-top:10px"><canvas id="chTrend"></canvas></div>
+    <div class="samples"><table><thead><tr><th></th><th style="text-align:left">时间</th><th style="text-align:left">任务</th><th>模型</th><th>耗时</th><th>token</th><th>LLM</th><th>工具</th><th>开销</th><th style="text-align:left">错误</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  if(charts.trend)charts.trend.destroy();
+  const chrono=[...f.samples];
+  charts.trend=new Chart(document.getElementById('chTrend'),{type:'line',data:{
+    labels:chrono.map(s=>s.ts.slice(5,16)),
+    datasets:[
+      {label:'耗时(s)',data:chrono.map(s=>s.ok?s.elapsed_s:null),borderColor:'#534ab7',backgroundColor:'#534ab7',pointRadius:3,borderWidth:1.5,yAxisID:'y',spanGaps:true},
+      {label:'token',data:chrono.map(s=>s.ok?s.tokens:null),borderColor:'#1D9E75',backgroundColor:'#1D9E75',pointRadius:3,borderWidth:1.5,yAxisID:'y1',spanGaps:true}]},
+    options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{position:'bottom',labels:{font:{size:11},boxWidth:12}}},
+      scales:{y:{beginAtZero:true,position:'left',grid:{color:'#e3e1da'},title:{display:true,text:'秒',font:{size:11}}},
+        y1:{beginAtZero:true,position:'right',grid:{display:false},title:{display:true,text:'token',font:{size:11}}},
+        x:{grid:{display:false},ticks:{font:{size:10},maxRotation:45}}}}});
+}
+
+document.getElementById('taskFilter').addEventListener('keydown',e=>{if(e.key==='Enter')loadData();});
+for(const id of ['taskSelect','caseFilter','modeFilter','measurementFilter','configFilter']){
+  document.getElementById(id).addEventListener('change',()=>{
+    if(id==='taskSelect') document.getElementById('configFilter').value='';
+    loadData();
+  });
+}
+document.getElementById('modelFilter').addEventListener('change',()=>{
+  document.getElementById('taskSelect').value='';
+  document.getElementById('configFilter').value='';
+  loadData();
+});
+document.getElementById('fwFilter').addEventListener('change',()=>{if(curTab==='trace')loadTraces();});
+
+async function loadTraces(){
+  const qs = filterQS();
+  const fw = document.getElementById('fwFilter').value;
+  if(fw) qs.set('fw',fw);
+  const el = document.getElementById('traceMain');
+  el.innerHTML='<div class="card status"><span class="spin"></span>正在加载跨任务 Trace...</div>';
+  try{
+    TRACES = await fetch('/api/traces?'+qs.toString()).then(r=>r.json());
+  }catch(e){
+    el.innerHTML='<div class="card empty">加载失败：'+esc(e.message)+'</div>';return;
+  }
+  selTrace=null;
+  renderTraceList();
+}
+
+function setTSort(k){
+  if(tSortKey===k)tSortAsc=!tSortAsc;else{tSortKey=k;tSortAsc=(k==='ts'?false:true);}
+  renderTraceList();
+}
+
+function renderTraceList(){
+  const el=document.getElementById('traceMain');
+  if(!TRACES.length){el.innerHTML='<div class="card empty">当前过滤条件下没有 trace 样本。放宽模型/任务/框架过滤试试。</div>';return;}
+  const rows=[...TRACES].sort((a,b)=>{
+    let x=a[tSortKey],y=b[tSortKey];
+    if(tSortKey==='framework'){x=fwLabel(x);y=fwLabel(y);}
+    if(x==null&&y==null)return 0;if(x==null)return 1;if(y==null)return -1;
+    if(typeof x==='string')return tSortAsc?x.localeCompare(y):y.localeCompare(x);
+    return tSortAsc?x-y:y-x;
+  });
+  const cols=[['ts','时间'],['framework','框架'],['task','任务'],['model','模型'],['elapsed_s','耗时'],['tokens','token'],['llm_calls','LLM'],['tool_calls','工具'],['overhead_s','开销']];
+  const head=cols.map(([k,l])=>`<th onclick="setTSort('${k}')" style="${k==='task'||k==='ts'?'text-align:left':''}">${l}${tSortKey===k?` <span class="arr">${tSortAsc?'▲':'▼'}</span>`:''}</th>`).join('');
+  const body=rows.map((s,i)=>{
+    const key=s.run_id+'/'+s.framework;
+    const tools=(s.tools_used||[]).length?` title="${esc(s.tools_used.join(','))}"`:'';
+    return `<tr class="trow ${selTrace===key?'sel':''}" onclick="openTrace('${s.run_id}','${s.framework}')">
+      <td style="text-align:left;white-space:nowrap"><span class="${s.ok?'ok-dot':'err-dot'}"></span> ${esc(s.ts.slice(5,16))}</td>
+      <td style="text-align:left"><span class="name">${esc(s.framework_label || fwLabel(s.framework))}</span>${mechanismTags(s.mechanism_tags)}</td>
+      <td class="taskcell" title="${esc(s.task)}">${esc(s.task)}</td>
+      <td>${esc(s.model)}</td>
+      <td>${fmt(s.elapsed_s,'s')}</td>
+      <td>${s.tokens==null?'—':s.tokens}</td>
+      <td>${fmt(s.llm_calls)}</td>
+      <td${tools}>${fmt(s.tool_calls)}</td>
+      <td>${fmt(s.overhead_s,'s')}</td>
+    </tr>`;
+  }).join('');
+  const okN=TRACES.filter(t=>t.ok).length;
+  el.innerHTML=`<div class="card" style="overflow-x:auto">
+    <div class="detail-head"><h3>跨任务 Trace 样本</h3><span class="m">${TRACES.length} 条（成功 ${okN}）· 与上方过滤条件联动 · 点击任意行展开完整执行轨迹</span></div>
+    <table style="margin-top:8px"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>
+    <div class="hint">每条样本 = 某次历史运行中某个框架的完整执行记录（含每次 LLM 调用与工具执行）。"开销 = 总耗时 − LLM 净耗时"。</div>
+  </div>
+  <div id="traceDetail"></div>`;
+}
+
+let TRACE_CUR = null;
+let wfSel = null;
+
+function buildWfRows(d){
+  // Build a span tree: run root -> LLM steps; tool executions nest under
+  // the LLM call that requested them (matched by tool name), else root.
+  const tr = d.trace||[];
+  const rows = [];
+  const total = d.elapsed_s || Math.max(...tr.map(t=>t.elapsed_s||0), 0.001);
+  rows.push({id:'root', lv:0, kind:'root', name:(fwLabel(d.framework))+' · 本次运行',
+             start:0, dur:total, color:'#534ab7', data:{answer:d.answer, error:d.error, task:d.task}});
+  let cursor = 0;
+  const llmRows = [];
+  const toolRows = [];
+  for(const t of tr){
+    if(t.kind==='tool'){
+      toolRows.push({kind:'tool', t, dur:t.elapsed_s||0});
+    }else{
+      const dur = t.elapsed_s||0;
+      const r = {id:'llm'+t.seq, lv:1, kind:'llm', seq:t.seq,
+        name:`LLM #${t.seq} · ${t.model||d.model||''}`,
+        start:cursor, dur, color:'#185fa5', data:t};
+      cursor += dur;
+      rows.push(r); llmRows.push(r);
+    }
+  }
+  // attach tools: prefer the LLM row that explicitly requested the name;
+  // central-loop traces log tools before the final LLM entry with empty
+  // tool_calls, so fall back to the nearest preceding LLM row.
+  for(const tl of toolRows){
+    const name = tl.t.tool;
+    let parent = null;
+    for(let i=llmRows.length-1;i>=0;i--){
+      const req = (llmRows[i].data.tool_calls||[]).filter(Boolean)
+        .map(c=>typeof c==='string'?c:((c.function||{}).name||'')).filter(Boolean);
+      if(req.includes(name)){parent=llmRows[i];break;}
+    }
+    if(!parent && llmRows.length) parent = llmRows[llmRows.length-1];
+    const start = parent? parent.start+parent.dur : cursor;
+    const r = {id:'tool'+rows.length, lv:parent?2:1, kind:'tool',
+      name:`工具 · ${name}`, start, dur:Math.max(tl.dur,0.02),
+      color:'#854f0b', data:tl.t};
+    if(parent){
+      // insert after parent and any tools already attached to it
+      let idx = rows.indexOf(parent)+1;
+      while(idx<rows.length && rows[idx].kind==='tool' && rows[idx].lv===2) idx++;
+      rows.splice(idx,0,r);
+    }else rows.push(r);
+  }
+  return {rows, total:Math.max(cursor, ...rows.map(r=>r.start+r.dur), 0.001)};
+}
+
+function renderWaterfall(d){
+  const {rows, total} = buildWfRows(d);
+  const ticks = 5;
+  const axis = Array.from({length:ticks+1},(_,i)=>{
+    const p = i/ticks*100;
+    return `<span style="left:${p}%">${(total*i/ticks).toFixed(1)}s</span>`;
+  }).join('');
+  const grid = Array.from({length:ticks+1},(_,i)=>`<div class="wf-grid" style="left:${i/ticks*100}%"></div>`).join('');
+  const left = rows.map(r=>{
+    const icon = r.kind==='root'?'#534ab7':(r.kind==='llm'?'#185fa5':'#854f0b');
+    return `<div class="wf-row lv${r.lv} ${wfSel===r.id?'sel':''}" id="wfl-${r.id}" onclick="wfSelect('${r.id}')">
+      <span class="ic" style="background:${icon}"></span>
+      <span class="nm" title="${esc(r.name)}">${esc(r.name)}</span>
+      <span class="dur">${r.dur.toFixed(2)}s</span>
+    </div>`;
+  }).join('');
+  const bars = rows.map(r=>{
+    const l = Math.min(99.5, r.start/total*100);
+    const w = Math.max(0.4, r.dur/total*100);
+    const label = r.kind==='root'? `总耗时 ${r.dur.toFixed(2)}s` : (r.dur>=0.15? r.dur.toFixed(2)+'s':'');
+    return `<div class="wf-track"><div class="wf-bar ${wfSel===r.id?'sel':''}" id="wfb-${r.id}"
+      style="left:${l}%;width:${Math.min(w,100-l)}%;background:${r.color}"
+      onclick="wfSelect('${r.id}')" title="${esc(r.name)} · ${r.dur.toFixed(2)}s">${label}</div></div>`;
+  }).join('');
+  return `<div style="font-size:13px;font-weight:500;margin-top:12px">执行时间线（横轴 = 时间，点击条目查看详情）</div>
+  <div class="wf">
+    <div class="wf-left" id="wfLeft">${left}</div>
+    <div class="wf-right" id="wfRight">
+      <div class="wf-axis">${axis}</div>
+      <div style="position:relative">${grid}${bars}</div>
+    </div>
+  </div>
+  <div class="wf-legend">
+    <span><i style="background:#534ab7"></i>运行整体</span>
+    <span><i style="background:#185fa5"></i>LLM 调用</span>
+    <span><i style="background:#854f0b"></i>工具执行</span>
+    <span style="margin-left:auto">注：trace 未记录绝对时间戳，LLM 步按顺序排布；工具挂在其请求方之后</span>
+  </div>
+  <div class="wf-detail" id="wfDetail"><div class="empty" style="padding:10px">点击左侧条目或右侧横条查看该步骤详情</div></div>`;
+}
+
+function wfSelect(id){
+  wfSel = id;
+  document.querySelectorAll('.wf-row.sel,.wf-bar.sel').forEach(e=>e.classList.remove('sel'));
+  const l=document.getElementById('wfl-'+id), b=document.getElementById('wfb-'+id);
+  if(l)l.classList.add('sel'); if(b)b.classList.add('sel');
+  const d = TRACE_CUR; if(!d) return;
+  const {rows} = buildWfRows(d);
+  const r = rows.find(x=>x.id===id); if(!r) return;
+  const box = document.getElementById('wfDetail');
+  if(r.kind==='root'){
+    box.innerHTML = `<div style="font-size:13px;font-weight:500">${esc(r.name)}</div>
+      <div style="font-size:12px;color:var(--muted);margin-top:4px">任务：${esc(r.data.task||'')}</div>
+      ${r.data.error?`<pre style="color:var(--red)">${esc(r.data.error)}</pre>`:''}
+      ${r.data.answer?`<div style="font-size:12px;font-weight:500;margin-top:8px">最终回答</div><pre>${esc(r.data.answer)}</pre>`:''}`;
+  }else if(r.kind==='llm'){
+    const t=r.data, tok=t.tokens||{};
+    box.innerHTML = `<div style="font-size:13px;font-weight:500">${esc(r.name)} · ${t.elapsed_s}s · ${tok.total??'?'} tok（入 ${tok.prompt??'?'} / 出 ${tok.completion??'?'}）${t.finish_reason==='length'?' · 被预算截断':''}${t.note?' · '+esc(t.note):''}</div>
+      ${t.system?`<pre>system: ${esc(t.system)}</pre>`:''}
+      ${t.last_user?`<pre>user: ${esc(t.last_user)}</pre>`:''}
+      ${t.response_preview?`<pre>resp: ${esc(t.response_preview)}</pre>`:''}
+      ${t.error?`<pre style="color:var(--red)">error: ${esc(t.error)}</pre>`:''}`;
+  }else{
+    const t=r.data;
+    box.innerHTML = `<div style="font-size:13px;font-weight:500">${esc(r.name)}</div>
+      <pre>arguments: ${esc(t.arguments||'')}</pre>
+      <pre>result: ${esc(t.result||'')}</pre>`;
+  }
+}
+
+async function openTrace(runId,fw){
+  selTrace=runId+'/'+fw;
+  renderTraceList();
+  const box=document.getElementById('traceDetail');
+  box.innerHTML='<div class="card status"><span class="spin"></span>正在读取完整轨迹...</div>';
+  let d;
+  try{
+    d=await fetch(`/api/trace/${runId}/${fw}`).then(r=>{if(!r.ok)throw new Error(r.status);return r.json();});
+  }catch(e){
+    box.innerHTML='<div class="card empty">轨迹读取失败：'+esc(e.message)+'</div>';return;
+  }
+  const tr=d.trace||[];
+  const sum=d.trace_summary||{};
+  TRACE_CUR=d; wfSel=null;
+  const mw=d.middlewares||{};
+  const cap=d.capabilities||{};
+  const mwTags=[mw.tracing?'Trace':'',mw.prompt_prefix?'提示词注入':'',mw.max_tokens?('预算'+mw.max_tokens):'',mw.memory?('记忆:'+(mw.memory.scope||mw.memory)):'',mw.context_window?('窗口'+(mw.context_window.keep||mw.context_window)):''].filter(Boolean);
+  const capTags=[(cap.tools||[]).length?('工具:'+cap.tools.join(',')):'', (cap.skills||[]).length?('Skill:'+cap.skills.join(',')):'', (cap.knowledge||[]).length?('知识库:'+cap.knowledge.join(',')):''].filter(Boolean);
+  const overhead=(d.elapsed_s!=null&&sum.llm_time_s!=null)?Math.max(0,d.elapsed_s-sum.llm_time_s).toFixed(2):null;
+  box.innerHTML=`<div class="card">
+    <div class="detail-head"><div><h3>${esc(d.framework_label || fwLabel(fw))} · 完整轨迹</h3>${mechanismTags(d.mechanism_tags)}</div>
+      <span class="m">${esc(d.ts)} · 运行 ${esc(runId)}</span></div>
+    <div style="font-size:13px;margin-top:6px"><b>任务：</b>${esc(d.task)}</div>
+    <div class="tmeta">
+      <span class="badge">${esc(d.model)}</span>
+      <span class="badge k">${fmt(d.elapsed_s,'s')} 总耗时</span>
+      <span class="badge k">${d.tokens==null?'—':d.tokens+' tok'}</span>
+      <span class="badge k">${sum.llm_calls??'—'} 次 LLM · LLM 净耗时 ${fmt(sum.llm_time_s,'s')}</span>
+      ${sum.gateway_attempts!=null?`<span class="badge k">${sum.gateway_attempts} 次网关请求</span>`:''}
+      ${overhead!=null?`<span class="badge k">LLM 外耗时 ${overhead}s</span>`:''}
+      <span class="badge">${({native:'原生挂载',egress:'出口注入',none:'无挂载'})[d.resource_mode]}</span>
+      ${d.evaluation?`<span class="badge">答案 ${d.evaluation.answer_correct?'达标':'未达标'} · 资源 ${d.evaluation.resources_verified==null?'待验证':d.evaluation.resources_verified?'达标':'未达标'}</span>`:''}
+      ${sum.tool_calls?`<span class="badge k">${sum.tool_calls} 次工具执行</span>`:''}
+      ${d.error?'<span class="badge err">失败</span>':''}
+      ${mwTags.map(t=>`<span class="badge mw">${esc(t)}</span>`).join('')}
+      ${capTags.map(t=>`<span class="badge mw">${esc(t)}</span>`).join('')}
+    </div>
+    ${d.error?`<div style="color:var(--red);font-size:12px;white-space:pre-wrap">${esc(d.error)}</div>`:''}
+    ${tr.length? renderWaterfall(d) : '<div class="empty">该样本没有记录 trace（早期运行或未启用 Trace 中间件）</div>'}
+    ${d.answer?`<details style="margin-top:10px"><summary style="cursor:pointer;font-size:13px;color:var(--purple);font-weight:500">最终回答全文</summary><div class="answerbox">${esc(d.answer)}</div></details>`:''}
+  </div>`;
+  if(tr.length) wfSelect('root');
+  box.scrollIntoView({behavior:'smooth',block:'start'});
+}
+
+loadData();
+</script>
+</body>
+</html>

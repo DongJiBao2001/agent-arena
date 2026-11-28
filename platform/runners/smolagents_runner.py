@@ -1,0 +1,114 @@
+# -*- coding: utf-8 -*-
+"""smolagents runner: ToolCallingAgent with no tools (fair comparison)."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import run_and_emit, sync_client_kwargs, mcp_url  # noqa: E402
+
+
+def _clean_answer(raw):
+    """Small models sometimes emit malformed final_answer tool-call JSON.
+
+    Try strict parse first, then salvage the 'answer' field heuristically.
+    """
+    import json
+    import re
+
+    if not isinstance(raw, str):
+        return str(raw)
+    s = raw.strip()
+    try:
+        obj = json.loads(s)
+        if isinstance(obj, dict) and "answer" in obj:
+            return str(obj["answer"])
+        return s
+    except json.JSONDecodeError:
+        pass
+    m = re.search(r'"answer"\s*:\s*"(.*)', s, re.DOTALL)
+    if m:
+        text = m.group(1)
+        text = re.sub(r"</?[A-Za-z_][\w.-]*>?\s*$", "", text.strip())
+        text = re.sub(r'"\s*}?\s*$', "", text.strip())
+        text = text.replace('\\"', '"').replace("\\n", "\n")
+        return text.strip()
+    return s
+
+
+def main(cfg, trace):
+    from smolagents import OpenAIServerModel, ToolCallingAgent
+
+    model = OpenAIServerModel(
+        model_id=cfg["model"],
+        api_base=cfg["base_url"],
+        api_key=cfg["api_key"],
+        client_kwargs=sync_client_kwargs(cfg, trace),
+    )
+    cap = cfg.get("capabilities") or {}
+    tools = []
+    mcp_client = None
+    instructions = cfg.get("system_prompt") or "You are a helpful assistant."
+    if cap.get("native_mount"):
+        # Native mount: resources enter smolagents' OWN tool registry via
+        # its MCPClient, so its tool loop / planning consumes them natively.
+        from smolagents import MCPClient
+
+        mcp_client = MCPClient(
+            {"url": mcp_url(cfg), "transport": "streamable-http"},
+            structured_output=False,
+        )
+        wanted = set(cap.get("tools") or [])
+        if cap.get("skills"):
+            wanted.add("load_skill")
+        if cap.get("knowledge"):
+            wanted.add("search_knowledge")
+        tools = [t for t in mcp_client.get_tools()
+                 if not wanted or t.name in wanted]
+        if cap.get("skills"):
+            sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            from capabilities import skills_prompt
+
+            sp = skills_prompt(cap["skills"])
+            if sp:
+                instructions = instructions + "\n\n" + sp
+    try:
+        agent = ToolCallingAgent(
+            tools=tools,
+            model=model,
+            instructions=instructions,
+            max_steps=6 if tools else 3,
+            verbosity_level=0,
+        )
+        answer = _clean_answer(agent.run(cfg["task"], reset=True))
+    finally:
+        if mcp_client is not None:
+            try:
+                mcp_client.disconnect()
+            except Exception:  # noqa: BLE001
+                pass
+    answer = str(answer or "")
+    # hy4-flash sometimes emits malformed JSON tool calls; smolagents then
+    # retries until max_steps and returns empty. Fall back to the last
+    # non-empty LLM text captured by the trace (same as metagpt runner).
+    if not answer.strip():
+        for t in reversed(trace):
+            if t.get("kind") != "tool":
+                prev = (t.get("response_preview") or "").strip()
+                if prev:
+                    answer = prev
+                    break
+    tokens = None
+    monitor = getattr(agent, "monitor", None)
+    if monitor is not None:
+        try:
+            total_in = getattr(monitor, "total_input_token_count", None)
+            total_out = getattr(monitor, "total_output_token_count", None)
+            if total_in is not None and total_out is not None:
+                tokens = total_in + total_out
+        except Exception:  # noqa: BLE001
+            pass
+    return str(answer), tokens, None
+
+
+if __name__ == "__main__":
+    run_and_emit(main)

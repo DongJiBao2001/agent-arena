@@ -1,0 +1,12 @@
+[
+  {
+    "id": "purchase-summary",
+    "task": "订单 PO-42 采购了 12 台设备。请只返回包含 id 和 quantity 的 JSON 对象。",
+    "expected": {"json": {"id": "PO-42", "quantity": 12}}
+  },
+  {
+    "id": "delivery-date",
+    "task": "根据这句话输出交付日期，格式 YYYY-MM-DD：所有设备将于 2027 年 1 月 15 日到齐。",
+    "expected": {"exact": "2027-01-15"}
+  }
+]
