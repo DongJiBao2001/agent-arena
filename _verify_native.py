@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Ad-hoc verification: run one framework runner directly with the
-reimbursement task + native_mount capabilities (same as Task #33 checks)."""
+"""Inspect one runner's reimbursement trace with a supplied model ID."""
+import argparse
 import json
 import subprocess
 import sys
@@ -13,7 +13,6 @@ from settings import gateway_config
 
 CFG = {
     "task": "出差住宿一线城市3晚，每晚480元，能否全额报销？用计算器算总额并查知识库报销标准。",
-    "model": "hy4-flash",
     "system_prompt": "你是严谨的办公助理，回答用中文，简洁。",
     "middlewares": {},
     "capabilities": {
@@ -29,10 +28,14 @@ SCRIPTS = {
     "metagpt": (ROOT / ".venv-meta" / "Scripts" / "python.exe", RUNNERS / "metagpt_runner.py"),
 }
 
-fw = sys.argv[1]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("framework", choices=SCRIPTS)
+parser.add_argument("--model-id", required=True)
+args = parser.parse_args()
+fw = args.framework
 py, script = SCRIPTS[fw]
 base_url, api_key = gateway_config()
-cfg = dict(CFG, framework=fw, base_url=base_url, api_key=api_key)
+cfg = dict(CFG, framework=fw, model=args.model_id, base_url=base_url, api_key=api_key)
 proc = subprocess.run([str(py), str(script)],
                       input=json.dumps(cfg, ensure_ascii=False).encode("utf-8"),
                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=400)

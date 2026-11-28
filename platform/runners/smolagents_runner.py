@@ -87,9 +87,8 @@ def main(cfg, trace):
             except Exception:  # noqa: BLE001
                 pass
     answer = str(answer or "")
-    # hy4-flash sometimes emits malformed JSON tool calls; smolagents then
-    # retries until max_steps and returns empty. Fall back to the last
-    # non-empty LLM text captured by the trace (same as metagpt runner).
+    # Malformed tool calls can exhaust the runner's steps without an answer.
+    # Preserve the last non-empty model response when available.
     if not answer.strip():
         for t in reversed(trace):
             if t.get("kind") != "tool":

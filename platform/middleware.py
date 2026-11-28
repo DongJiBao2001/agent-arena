@@ -314,7 +314,8 @@ class CapabilityMiddleware(MiddlewareBase):
                 extra.append(sp)
         if self.cap.get("knowledge"):
             kp = knowledge_prompt(self.task, self.cap["knowledge"],
-                                  top_k=self.cap.get("kb_top_k", 3))
+                                  top_k=self.cap.get("kb_top_k", 3),
+                                  knowledge_ticket=self.cap.get("knowledge_ticket"))
             if kp:
                 extra.append(kp)
         if extra and not ctx.get("cap_injected"):

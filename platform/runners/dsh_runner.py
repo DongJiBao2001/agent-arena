@@ -136,7 +136,7 @@ def _setup_home(cfg, port, run_dir):
     }), encoding="utf-8")
     env = dict(os.environ)
     env.pop("ARENA_GATEWAY_KEY", None)
-    env.pop("SILICONFLOW_API_KEY", None)
+    env.pop("ARENA_BENCHMARK_MODEL_KEY", None)
     patch = (DSH_RT / "arena.patch.yml").read_text(encoding="utf-8")
     cap_cfg = cfg.get("capabilities") or {}
     if cap_cfg.get("native_mount"):

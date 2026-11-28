@@ -13,6 +13,7 @@ import time
 import uuid
 from contextlib import suppress
 from pathlib import Path
+from typing import Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -24,6 +25,7 @@ from cryptography.fernet import InvalidToken
 
 import datasets
 import external_mcp
+import knowledge_access
 import model_profiles
 from evaluation import REIMBURSEMENT_CASE, REIMBURSEMENT_TASK, evaluate, run_ok
 from model_relay import model_relay
@@ -188,7 +190,7 @@ def _visible(record, owner):
 
 class CompareRequest(BaseModel):
     task: str
-    model: str = "hy4-flash"
+    model: str
     frameworks: list[str]
     system_prompt: str = "You are a helpful assistant. 请用简体中文回答。"
     middlewares: dict = Field(default_factory=lambda: {"tracing": True})
@@ -196,7 +198,9 @@ class CompareRequest(BaseModel):
 
 
 class WebCompareRequest(CompareRequest):
+    model: str = ""
     model_config_id: str = Field(pattern=r"^[a-f0-9]{24}$")
+    embedding_config_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{24}$")
 
 
 class ModelCreate(BaseModel):
@@ -204,6 +208,7 @@ class ModelCreate(BaseModel):
     model: str = Field(min_length=1, max_length=200)
     base_url: str = Field(min_length=1, max_length=2048)
     api_key: SecretStr = Field(default=SecretStr(""), max_length=4096)
+    kind: Literal["chat", "embedding"] = "chat"
 
 
 class KBCreate(BaseModel):
@@ -242,6 +247,7 @@ class DatasetCapabilities(BaseModel):
 
 class DatasetRunRequest(BaseModel):
     model_config_id: str = Field(pattern=r"^[a-f0-9]{24}$")
+    embedding_config_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{24}$")
     frameworks: list[str] = Field(min_length=1, max_length=len(FRAMEWORKS))
     system_prompt: str = Field(default="你是助手，请用简体中文回答。", max_length=30_000)
     capabilities: DatasetCapabilities = Field(default_factory=DatasetCapabilities)
@@ -267,14 +273,15 @@ def upload_dataset(req: DatasetUpload, request: Request, response: Response):
         raise HTTPException(400, str(exc)) from exc
 
 
-async def _run_dataset(batch, cases, profile):
+async def _run_dataset(batch, cases, profile, embedding_profile):
     try:
-        with _custom_relay(profile) as gateway:
+        with model_relay(profile) as gateway:
             for case in cases:
                 request = CompareRequest(task=case["task"], model=batch["model"],
                                          frameworks=batch["frameworks"], **batch["config"])
                 record = await run_compare(
                     request, gateway=gateway, model_source=batch["model_source"], owner=batch["owner"],
+                    embedding_profile=embedding_profile,
                     dataset_case={"dataset_id": batch["dataset_id"], "batch_id": batch["id"], "case": case},
                 )
                 batch["cases"].append(datasets.case_summary(record, case["id"]))
@@ -311,7 +318,8 @@ async def start_dataset(dataset_id: str, req: DatasetRunRequest, request: Reques
         missing = set(capabilities.get(field, [])) - {item[id_key] for item in catalog[key]}
         if missing:
             raise HTTPException(400, f"选择的资源已不可用：{', '.join(sorted(missing))}")
-    profile = _load_model(owner, req.model_config_id)
+    profile = _load_model(owner, req.model_config_id, "chat")
+    embedding_profile = _load_model(owner, req.embedding_config_id, "embedding") if req.embedding_config_id else None
     batch = {
         "id": uuid.uuid4().hex[:12], "created_at": time.time(), "status": "running",
         "model": profile["model"], "owner": owner, "model_source": _model_source(profile),
@@ -319,8 +327,10 @@ async def start_dataset(dataset_id: str, req: DatasetRunRequest, request: Reques
         "dataset_name": dataset["name"], "total": len(dataset["cases"]), "cases": [],
         "config": {"system_prompt": req.system_prompt, "capabilities": capabilities},
     }
+    if embedding_profile and capabilities.get("knowledge"):
+        batch["embedding_source"] = _embedding_source(embedding_profile)
     datasets.write("batches", batch)
-    task = asyncio.create_task(_run_dataset(batch, dataset["cases"], profile))
+    task = asyncio.create_task(_run_dataset(batch, dataset["cases"], profile, embedding_profile))
     _batch_tasks[batch["id"]] = task
     task.add_done_callback(lambda _: _batch_tasks.pop(batch["id"], None))
     return datasets.public_run(batch)
@@ -455,14 +465,34 @@ def kb_add_doc(kb_id: str, req: DocAdd):
 
 
 @app.get("/api/kb/{kb_id}/search")
-def kb_search(kb_id: str, q: str):
-    from capabilities import search_kb
-    from embedder import backend_status
+def kb_search(kb_id: str, q: str, request: Request, response: Response, embedding_config_id: str | None = None):
+    profile = _load_model(_owner(request), embedding_config_id, "embedding") if embedding_config_id else None
+    response.headers["Cache-Control"] = "no-store"
     try:
-        hits = search_kb(q, kb_id=kb_id, top_k=5)
+        return knowledge_access.search(q, kb_id=kb_id, kb_ids=[kb_id], profile=profile)
     except ValueError as exc:
         raise HTTPException(404, str(exc)) from exc
-    return {"backend": backend_status(), "hits": hits}
+
+
+class ScopedKnowledgeSearch(BaseModel):
+    query: str = Field(min_length=1, max_length=50_000)
+    kb_id: str | None = Field(default=None, max_length=100)
+    top_k: int = Field(default=3, ge=1, le=20)
+
+
+@app.post("/internal/knowledge/search", include_in_schema=False)
+def search_for_run(req: ScopedKnowledgeSearch, request: Request, response: Response):
+    auth = request.headers.get("Authorization", "")
+    if not auth.startswith("Bearer "):
+        raise HTTPException(404, "检索会话不存在")
+    try:
+        result = knowledge_access.search_leased(auth[7:], req.query, req.kb_id, req.top_k)
+    except KeyError as exc:
+        raise HTTPException(404, "检索会话不存在") from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    response.headers["Cache-Control"] = "no-store"
+    return result
 
 
 MIDDLEWARE_CATALOG = [
@@ -510,6 +540,7 @@ async def run_one(fw: str, payload: dict, *, stagger=True) -> dict:
         await asyncio.sleep(list(specs).index(fw) * 1.2)
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
     env.pop("ARENA_GATEWAY_KEY", None)
+    env.pop("ARENA_BENCHMARK_MODEL_KEY", None)
     env.pop("ARENA_MODEL_ENCRYPTION_KEY", None)
     for name in os.environ:
         if name.upper().startswith("ARENA_MCP_TOKEN_"):
@@ -572,21 +603,24 @@ def _require_gateway():
         raise HTTPException(503, str(exc)) from exc
 
 
-def _load_model(owner, model_id):
+def _load_model(owner, model_id, kind=None):
     try:
-        return model_profiles.load(owner, model_id)
+        profile = model_profiles.load(owner, model_id)
     except FileNotFoundError as exc:
         raise HTTPException(404, "当前浏览器没有这个模型配置") from exc
     except (InvalidToken, ValueError) as exc:
         raise HTTPException(503, "无法读取模型配置，请检查服务的密钥存储") from exc
-
-
-def _custom_relay(profile):
-    return model_relay(profile, post=model_profiles.post_chat, trust_env=False)
+    if kind and profile["kind"] != kind:
+        raise HTTPException(400, "请选择对话模型" if kind == "chat" else "请选择向量模型")
+    return profile
 
 
 def _model_source(profile):
     return {"system": "custom", "config_id": profile["id"], "name": profile["name"]}
+
+
+def _embedding_source(profile):
+    return {**_model_source(profile), "model": profile["model"]}
 
 
 @app.get("/api/models")
@@ -599,7 +633,8 @@ def list_models(request: Request, response: Response):
 def add_model(req: ModelCreate, request: Request, response: Response):
     owner = model_profiles.session(request, response)
     try:
-        return model_profiles.create(owner, req.name, req.model, req.base_url, req.api_key.get_secret_value().strip())
+        return model_profiles.create(owner, req.name, req.model, req.base_url, req.api_key.get_secret_value().strip(),
+                                     req.kind)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -608,11 +643,17 @@ def add_model(req: ModelCreate, request: Request, response: Response):
 def test_model(model_id: str, request: Request):
     profile = _load_model(_owner(request), model_id)
     try:
+        if profile["kind"] == "embedding":
+            from embedder import request_vectors
+
+            with httpx.Client(timeout=20, follow_redirects=False, trust_env=False) as client:
+                vector = request_vectors(client, profile, ["Arena embedding connection test"])[0]
+            return {"ok": True, "dimensions": len(vector)}
         model_profiles.check(profile)
     except httpx.HTTPStatusError as exc:
         raise HTTPException(502, f"模型服务返回 HTTP {exc.response.status_code}，请检查 API 地址、密钥和模型 ID") from exc
-    except (httpx.HTTPError, KeyError, IndexError, TypeError) as exc:
-        raise HTTPException(502, "无法连接模型服务或读取 Chat Completions 响应") from exc
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, OverflowError) as exc:
+        raise HTTPException(502, "无法连接模型服务或读取有效响应") from exc
     except ValueError as exc:
         message = str(exc) if str(exc).startswith("模型 API") else "模型服务的响应格式无效"
         raise HTTPException(502, message) from exc
@@ -631,15 +672,17 @@ def delete_model(model_id: str, request: Request):
 @app.post("/api/compare")
 async def compare(req: WebCompareRequest, request: Request, response: Response):
     owner = _owner(request)
-    profile = _load_model(owner, req.model_config_id)
+    profile = _load_model(owner, req.model_config_id, "chat")
+    embedding_profile = _load_model(owner, req.embedding_config_id, "embedding") if req.embedding_config_id else None
     response.headers["Cache-Control"] = "no-store"
-    with _custom_relay(profile) as gateway:
+    with model_relay(profile) as gateway:
         return await run_compare(req.model_copy(update={"model": profile["model"]}), gateway=gateway,
-                                 model_source=_model_source(profile), owner=owner)
+                                 model_source=_model_source(profile), owner=owner,
+                                 embedding_profile=embedding_profile)
 
 
 async def run_compare(req: CompareRequest, *, gateway=None, model_source=None, sequential=False,
-                      dataset_case=None, owner=None):
+                      dataset_case=None, owner=None, embedding_profile=None):
     if not req.task.strip():
         raise HTTPException(400, "task is empty")
     unknown = [f for f in req.frameworks if f not in FRAMEWORKS and f not in RUNNER_VARIANTS]
@@ -649,6 +692,7 @@ async def run_compare(req: CompareRequest, *, gateway=None, model_source=None, s
         raise HTTPException(400, "select at least one framework")
     base_url, api_key = gateway if gateway is not None else _require_gateway()
     middlewares = {"tracing": True, **req.middlewares}
+    capabilities = {name: value for name, value in (req.capabilities or {}).items() if name != "knowledge_ticket"}
     payload = {
         "task": req.task,
         "model": req.model,
@@ -656,7 +700,7 @@ async def run_compare(req: CompareRequest, *, gateway=None, model_source=None, s
         "api_key": api_key,
         "system_prompt": req.system_prompt,
         "middlewares": middlewares,
-        "capabilities": req.capabilities or {},
+        "capabilities": capabilities,
     }
     if owner and middlewares.get("memory"):
         payload["_arena_memory_path"] = str(model_profiles.memory_path(owner))
@@ -670,10 +714,9 @@ async def run_compare(req: CompareRequest, *, gateway=None, model_source=None, s
             result = {"framework": fw, "error": f"runner failed: {type(exc).__name__}: {exc}"}
         if result.get("error"):
             result["error"] = str(result["error"]).replace(api_key, "[redacted]")
-            embedding_key = os.environ.get("SILICONFLOW_API_KEY", "").strip()
-            if embedding_key:
-                result["error"] = result["error"].replace(embedding_key, "[redacted]")
-        mode = _resource_mode({"capabilities": req.capabilities}, result)
+            if ticket:
+                result["error"] = result["error"].replace(ticket, "[redacted]")
+        mode = _resource_mode({"capabilities": capabilities}, result)
         result["ok"] = run_ok(result)
         result["resource_mode"] = mode
         result.update(_framework_metadata(fw))
@@ -684,10 +727,13 @@ async def run_compare(req: CompareRequest, *, gateway=None, model_source=None, s
         return result
 
     frameworks = dict.fromkeys(req.frameworks)
-    if sequential:
-        results = [await run_with_name(fw) for fw in frameworks]
-    else:
-        results = await asyncio.gather(*(run_with_name(fw) for fw in frameworks))
+    with knowledge_access.lease(capabilities.get("knowledge") if owner else None, embedding_profile) as ticket:
+        if ticket:
+            payload["capabilities"] = {**capabilities, "knowledge_ticket": ticket}
+        if sequential:
+            results = [await run_with_name(fw) for fw in frameworks]
+        else:
+            results = await asyncio.gather(*(run_with_name(fw) for fw in frameworks))
     record = {
         "id": uuid.uuid4().hex[:12],
         "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -695,13 +741,15 @@ async def run_compare(req: CompareRequest, *, gateway=None, model_source=None, s
         "model": req.model,
         "system_prompt": req.system_prompt,
         "middlewares": middlewares,
-        "capabilities": req.capabilities,
+        "capabilities": capabilities,
         "measurement": "gateway-v2",
         "wall_s": round(time.time() - started, 2),
         "results": results,
     }
     if model_source is not None:
         record["model_source"] = model_source
+    if embedding_profile and capabilities.get("knowledge"):
+        record["embedding_source"] = _embedding_source(embedding_profile)
     if owner:
         record["owner"] = owner
     if dataset_case:
@@ -778,6 +826,8 @@ def _config_id(record):
     source = record.get("model_source") or {}
     if source.get("system") == "custom":
         config["model_config_id"] = source["config_id"]
+    if embedding := record.get("embedding_source"):
+        config["embedding_config_id"] = embedding["config_id"]
     data = json.dumps(config, sort_keys=True, ensure_ascii=False).encode("utf-8")
     digest = hashlib.sha256(data).hexdigest()[:12]
     return digest if config["system_prompt"] is not None else f"legacy-{digest}"

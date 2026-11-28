@@ -65,11 +65,12 @@ def _load_skill(name: str) -> str:
     )
 
 
-def _search_knowledge(query: str, kb: str = "", top_k: int = 3, *, kb_ids=None) -> str:
-    hits = search_kb(query, kb_id=kb or None, top_k=int(top_k), kb_ids=kb_ids)
+def _search_knowledge(query: str, kb: str = "", top_k: int = 3, *, kb_ids=None,
+                      knowledge_ticket=None) -> str:
+    hits, note = _knowledge_hits(query, kb or None, int(top_k), kb_ids, knowledge_ticket)
     if not hits:
-        return "no relevant knowledge found"
-    return "\n\n".join(
+        return note + "no relevant knowledge found"
+    return note + "\n\n".join(
         f"[{h['kb_name']} / {h['doc']}]\n{h['chunk']}" for h in hits
     )
 
@@ -368,25 +369,26 @@ def _chunk_key(chunk):
     return hashlib.md5(chunk.encode("utf-8")).hexdigest()
 
 
-def _ensure_vectors(d, path):
-    """Embed any uncached chunks of a KB and persist vectors in its JSON.
+def _ensure_vectors(d, path, embed, cache_id, dimensions):
+    """Return cached vectors when all chunks use the query's embedding space."""
+    from embedder import valid_vector
 
-    Returns True if every chunk has a vector. On API failure returns False
-    (caller falls back to lexical scoring); partial progress is saved.
-    """
-    from embedder import embed
-
-    cache = d.setdefault("vectors", {})
     chunks = {}
     for doc in d.get("docs", []):
         for ch in _chunks(doc["text"]):
             chunks[_chunk_key(ch)] = ch
     # Derived data has its own content-addressed file, so retrieval cannot
     # overwrite source documents being edited by the web process.
-    cache_key = _chunk_key(f"{path.stem}:" + ",".join(sorted(chunks)))
+    content = f"{path.stem}:" + ",".join(sorted(chunks))
+    cache_key = _chunk_key(f"{cache_id}:{dimensions}:{content}")
     cache_path = path.parent / ".vectors" / f"{cache_key}.json"
-    if cache_path.is_file():
+    cache = {}
+    try:
         cache.update(json.loads(cache_path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        pass
+    cache = {key: vector for key, vector in cache.items()
+             if key in chunks and valid_vector(vector, dimensions)}
     missing = [(key, chunk) for key, chunk in chunks.items() if key not in cache]
     before = len(cache)
     if missing:
@@ -394,24 +396,22 @@ def _ensure_vectors(d, path):
         for i in range(0, len(missing), 32):
             batch = missing[i:i + 32]
             vecs = embed([ch for _, ch in batch])
-            if vecs is None:
+            if not vecs or len(vecs) != len(batch) or not all(valid_vector(v, dimensions) for v in vecs):
                 break
             for (k, _), v in zip(batch, vecs):
                 cache[k] = v
         if len(cache) > before:
             write_json(cache_path, cache)
-    return bool(chunks) and chunks.keys() <= cache.keys()
+    return cache if chunks.keys() <= cache.keys() else {}
 
 
-def search_kb(query, kb_id=None, top_k=3, *, kb_ids=None):
-    """Hybrid retrieval: vector cosine (bge-m3) + lexical bigram overlap.
-
-    score = 0.7 * cosine + 0.3 * lexical  (vector mode)
-    Falls back to pure lexical scoring when embeddings are unavailable.
-    """
-    from embedder import embed
+def search_kb(query, kb_id=None, top_k=3, *, kb_ids=None, embedding=None, cache_id=None):
+    """Rank chunks using lexical overlap, or a blend with vector cosine."""
+    from embedder import valid_vector
 
     if kb_id:
+        if kb_ids is not None and kb_id not in kb_ids:
+            raise ValueError("kb not selected")
         files = [_kb_path(kb_id)]
     elif kb_ids is not None:
         files = [_kb_path(key) for key in dict.fromkeys(kb_ids)]
@@ -423,23 +423,23 @@ def search_kb(query, kb_id=None, top_k=3, *, kb_ids=None):
             d = json.loads(p.read_text(encoding="utf-8"))
         except FileNotFoundError:
             continue
-        vec_ok = _ensure_vectors(d, p)
-        kbs.append((d, vec_ok))
+        if d.get("docs"):
+            kbs.append((d, p))
 
     qvec = None
-    if any(ok for _, ok in kbs):
-        qv = embed([query])
-        if qv:
+    if kbs and embedding is not None:
+        qv = embedding([query])
+        if qv and valid_vector(qv[0]):
             qvec = qv[0]
 
     hits = []
-    for d, vec_ok in kbs:
-        cache = d.get("vectors", {})
+    for d, path in kbs:
+        cache = _ensure_vectors(d, path, embedding, cache_id, len(qvec)) if qvec is not None else {}
         for doc in d.get("docs", []):
             for ch in _chunks(doc["text"]):
                 lex = _score(query, ch)
                 cos = None
-                if qvec is not None and vec_ok:
+                if cache:
                     v = cache.get(_chunk_key(ch))
                     if v:
                         cos = _cosine(qvec, v)
@@ -459,12 +459,24 @@ def search_kb(query, kb_id=None, top_k=3, *, kb_ids=None):
     return hits[:top_k]
 
 
-def knowledge_prompt(query, kb_ids, top_k=3):
+def _knowledge_hits(query, kb_id, top_k, kb_ids, ticket):
+    if ticket:
+        from knowledge_access import remote_search
+
+        data = remote_search(ticket, query, kb_id, top_k)
+        note = "向量检索不可用，部分或全部结果使用词法匹配。\n" if data["backend"]["last_error"] else ""
+        return data["hits"], note
+    return search_kb(query, kb_id=kb_id, top_k=top_k, kb_ids=kb_ids), ""
+
+
+def knowledge_prompt(query, kb_ids, top_k=3, *, knowledge_ticket=None):
     """Static RAG mode: retrieve for the task, inject into system prompt."""
-    hits = search_kb(query, top_k=top_k, kb_ids=kb_ids or [])
+    hits, note = _knowledge_hits(query, None, top_k, kb_ids or [], knowledge_ticket)
     if not hits:
         return ""
     lines = ["# 参考知识（来自共享知识库，回答时优先依据这些内容）"]
+    if note:
+        lines.append(note.rstrip())
     for h in hits:
         lines.append(f"## [{h['kb_name']} / {h['doc']}]\n{h['chunk']}")
     return "\n\n".join(lines)

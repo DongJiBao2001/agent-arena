@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from secrets import token_urlsafe
 
 import httpx
+from model_profiles import post_chat
 
 
 def _redact(data, secret):
@@ -20,15 +21,10 @@ def _redact(data, secret):
     return data
 
 
-def _default_post(client, outlet, payload):
-    return client.post(outlet["base_url"].rstrip("/") + "/chat/completions", json=payload,
-                       headers={"Authorization": "Bearer " + outlet["api_key"]})
-
-
 @contextmanager
-def model_relay(outlet, *, post=_default_post, trust_env=True):
+def model_relay(outlet):
     token = token_urlsafe(24)
-    with httpx.Client(timeout=outlet.get("timeout") or 120, follow_redirects=False, trust_env=trust_env) as client:
+    with httpx.Client(timeout=outlet.get("timeout") or 120, follow_redirects=False, trust_env=False) as client:
         class Relay(BaseHTTPRequestHandler):
             def log_message(self, *_):
                 pass
@@ -46,7 +42,7 @@ def model_relay(outlet, *, post=_default_post, trust_env=True):
                     self.send_error(400)
                     return
                 try:
-                    response = post(client, outlet, payload)
+                    response = post_chat(client, outlet, payload)
                     status = response.status_code
                     if response.is_success:
                         data = response.json()

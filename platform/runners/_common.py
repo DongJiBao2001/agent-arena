@@ -69,6 +69,8 @@ def mcp_url(cfg):
     q = {key: ",".join(cap.get(name) or []) for key, name in (
         ("tools", "tools"), ("skills", "skills"), ("kb", "knowledge"),
     )}
+    if cap.get("knowledge_ticket"):
+        q["knowledge_ticket"] = cap["knowledge_ticket"]
     return os.environ.get("ARENA_MCP_URL", MCP_URL) + "?" + urlencode(q)
 
 

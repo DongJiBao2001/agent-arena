@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "platform"))
 import server
 import capabilities
 import datasets
+import knowledge_access
 import model_profiles
 from evaluation import REIMBURSEMENT_TASK, evaluate
 from middleware import (
@@ -39,7 +40,7 @@ class ArenaTests(unittest.TestCase):
                 patch.object(model_profiles, "ROOT", Path(tmp) / "models"), \
                 patch.object(server, "run_one", new_callable=AsyncMock,
                              return_value={"framework": "baseline", "answer": "OK"}), \
-                patch.dict(os.environ, {"ARENA_NEXENT_MODEL_ID": "1", "ARENA_GATEWAY_KEY": "old-secret"}), \
+                patch.dict(os.environ, {"ARENA_GATEWAY_URL": "https://fixture.test/v1", "ARENA_GATEWAY_KEY": "old-secret"}), \
                 TestClient(server.app) as owner, TestClient(server.app) as guest:
             self.assertEqual(owner.get("/api/models").json(), [])
             invalid_key = "private-invalid-" + "x" * 4096
@@ -89,6 +90,76 @@ class ArenaTests(unittest.TestCase):
             resolved.append((2, 1, 6, "", ("127.0.0.1", 443)))
             with self.assertRaisesRegex(ValueError, "非公网"):
                 model_profiles.post_chat(None, profile, {})
+
+    def test_embedding_profiles_keep_model_and_lexical_caches_separate(self):
+        calls = []
+
+        def embeddings(_client, profile, texts):
+            calls.append((profile["model"], tuple(texts)))
+            positive = [1.0, 0.0] if profile["model"] == "one" else [0.0, 1.0]
+            negative = positive[::-1]
+            data = [{"index": index, "embedding": negative if texts[index].endswith("policy") else positive}
+                    for index in reversed(range(len(texts)))]
+            return model_profiles.httpx.Response(
+                200, json={"data": data},
+                request=model_profiles.httpx.Request("POST", "https://fixture.test/v1/embeddings"),
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            kb_root = root / "knowledge"
+            kb_root.mkdir()
+            with patch.object(model_profiles, "ROOT", root / "models"), \
+                    patch.object(capabilities, "KB_DIR", kb_root), \
+                    patch.object(model_profiles, "post_embeddings", side_effect=embeddings), \
+                    TestClient(server.app) as client, TestClient(server.app) as guest:
+                kb = client.post("/api/kb", json={"name": "equipment"}).json()["id"]
+                for name in ("device", "policy"):
+                    client.post(f"/api/kb/{kb}/doc", json={"title": name, "text": f"operational {name}"})
+                path = f"/api/kb/{kb}/search"
+                one, two = [
+                    client.post("/api/models", json={
+                        "name": name, "model": name, "kind": "embedding",
+                        "base_url": "https://fixture.test/v1/embeddings", "api_key": "embedding-fixture-secret",
+                    }).json()
+                    for name in ("one", "two")
+                ]
+                self.assertEqual(one["base_url"], "https://fixture.test/v1")
+                self.assertEqual(one["kind"], "embedding")
+                self.assertNotIn("embedding-fixture-secret", json.dumps(one))
+                self.assertEqual(client.post(f"/api/models/{one['id']}/test").json()["dimensions"], 2)
+                self.assertEqual(guest.get(path, params={"q": "semantic", "embedding_config_id": one["id"]}).status_code,
+                                 404)
+                self.assertEqual(client.post("/api/compare", json={
+                    "model_config_id": one["id"], "frameworks": ["baseline"], "task": "test",
+                }).status_code, 400)
+                self.assertEqual(client.get(path, params={"q": "semantic"}).json()["hits"], [])
+                for profile in (one, one, two):
+                    result = client.get(path, params={"q": "semantic", "embedding_config_id": profile["id"]}).json()
+                    self.assertEqual(result["backend"]["backend"], profile["model"])
+                    self.assertEqual({hit["mode"] for hit in result["hits"]}, {"hybrid"})
+                    self.assertEqual([hit["doc"] for hit in result["hits"]], ["device"])
+                self.assertEqual([
+                    name for name, texts in calls if len(texts) == 2
+                ], ["one", "two"])
+                failed = model_profiles.httpx.Response(
+                    401, request=model_profiles.httpx.Request("POST", "https://fixture.test/v1/embeddings")
+                )
+                with patch.object(model_profiles, "post_embeddings", return_value=failed):
+                    result = client.get(path, params={"q": "device", "embedding_config_id": one["id"]}).json()
+                    self.assertEqual(result["hits"][0]["mode"], "lexical")
+                    self.assertIn("401", result["backend"]["last_error"])
+
+    def test_run_knowledge_ticket_cannot_read_another_library_and_expires(self):
+        request = {"query": "test", "kb_id": "mine"}
+        path = "/internal/knowledge/search"
+        with TestClient(server.app) as client:
+            with knowledge_access.lease(["mine"], None) as ticket:
+                headers = {"Authorization": "Bearer " + ticket}
+                self.assertEqual(client.post(path, json=request, headers=headers).status_code, 200)
+                self.assertEqual(client.post(path, json={**request, "kb_id": "other"}, headers=headers).status_code,
+                                 400)
+            self.assertEqual(client.post(path, json=request, headers=headers).status_code, 404)
 
     def test_dataset_requires_actual_knowledge_source_in_both_resource_modes(self):
         source = "设备知识库 / 设备借用制度"
@@ -164,7 +235,7 @@ class ArenaTests(unittest.TestCase):
             skills.mkdir()
             knowledge.mkdir()
             with patch.object(capabilities, "SKILLS_DIR", skills), patch.object(capabilities, "KB_DIR", knowledge), \
-                    patch("embedder.embed", return_value=None), TestClient(server.app) as client:
+                    TestClient(server.app) as client:
                 result = client.post("/api/skills", json={"markdown": markdown})
                 self.assertEqual(result.status_code, 201, result.text)
                 self.assertEqual(client.post("/api/skills", json={"markdown": markdown}).status_code, 409)

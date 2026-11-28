@@ -111,6 +111,7 @@ h2.sec{font-size:15px;font-weight:500;margin:22px 0 10px}
                   <label class="cap-mode"><input type="checkbox" id="capNative" checked> 原生 MCP 挂载</label>
                   <a href="#resources">管理资源</a>
                 </div>
+                <label class="field retrieval-field">知识库向量模型<select id="embeddingModel"></select></label>
                 <div class="cap-grid">
                   <div class="cap-cell"><h4>工具</h4><div id="toolList"></div></div>
                   <div class="cap-cell"><h4>Skill</h4><div id="skillList"></div></div>
@@ -152,7 +153,7 @@ h2.sec{font-size:15px;font-weight:500;margin:22px 0 10px}
       </section>
 
       <section id="view-models" aria-labelledby="modelsHeading" hidden>
-        <div class="page-intro"><h1 id="modelsHeading">模型管理</h1><p>添加自己的 OpenAI 兼容模型，用于单题对比和批量评测。</p></div>
+        <div class="page-intro"><h1 id="modelsHeading">模型管理</h1><p>统一管理用于框架评测的对话模型和用于知识库检索的向量模型。</p></div>
         <div class="resource-layout">
           <article class="card res-panel">
             <div class="panel-title"><h2>我的模型</h2><span id="modelCount" class="panel-count"></span></div>
@@ -162,10 +163,12 @@ h2.sec{font-size:15px;font-weight:500;margin:22px 0 10px}
           <article class="card res-panel">
             <h2>添加模型</h2>
             <form id="modelForm" class="resource-form">
-              <label class="field">配置名称<input name="name" type="text" required maxlength="100" placeholder="例如：我的 DeepSeek"></label>
+              <label class="field">模型类型<select name="kind" id="modelKind"><option value="chat">对话模型</option><option value="embedding">向量模型</option></select></label>
+              <label class="field">配置名称<input name="name" type="text" required maxlength="100" placeholder="例如：我的对话模型"></label>
               <label class="field">API 地址<input name="base_url" type="url" required maxlength="2048" placeholder="https://api.example.com/v1"></label>
-              <label class="field">模型 ID<input name="model" type="text" required maxlength="200" placeholder="例如：deepseek-chat"></label>
+              <label class="field">模型 ID<input name="model" type="text" required maxlength="200" placeholder="例如：my-chat-model"></label>
               <label class="field">API 密钥<input name="api_key" type="password" maxlength="4096" placeholder="本地无认证服务可留空" autocomplete="new-password"></label>
+              <p class="hint" id="modelProtocolHint">使用 OpenAI 兼容 Chat Completions 接口。</p>
               <p class="hint">密钥加密保存在服务端。配置与当前浏览器绑定。</p>
               <button class="go">保存模型</button><p class="feedback" id="modelFeedback" role="status"></p>
             </form>
@@ -215,6 +218,7 @@ h2.sec{font-size:15px;font-weight:500;margin:22px 0 10px}
             <form id="searchForm" class="upload-box">
               <h3>检索预览</h3>
               <label class="field">检索关键词<input id="previewQuery" type="text" required placeholder="例如：移动扫码枪押金"></label>
+              <label class="field">向量模型<select id="previewEmbeddingModel"></select></label>
               <div class="resource-action"><span class="hint" id="previewTarget"></span><button class="soft-button">检索</button></div>
               <div class="feedback" id="searchFeedback" role="status"></div>
               <ul class="res-list" id="searchResults"></ul>
@@ -343,6 +347,9 @@ function collectCapabilities(){
   if(document.getElementById('capNative').checked && (tools.length||skills.length||kbs.length)) cap.native_mount = true;
   return cap;
 }
+function selectedEmbedding(capabilities){
+  return capabilities.knowledge?.length ? byId('embeddingModel').value || null : null;
+}
 function toggleFw(id){
   if (selected.has(id)) selected.delete(id);
   else selected.add(id);
@@ -417,13 +424,15 @@ async function runCompare(){
   if (compareRunning || !selected.size || !byId('model').value) return;
   compareRunning = true;
   updateSelection();
+  const capabilities = collectCapabilities();
   document.getElementById('resultArea').innerHTML='';
   document.getElementById('statusArea').innerHTML =
     `<div class="card status"><span class="spin"></span>正在并发执行 ${selected.size} 个框架，请稍候（通常 10~60 秒）...</div>`;
   try{
     const resp = await fetch('/api/compare',{
       method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({task,model_config_id:byId('model').value,frameworks:[...selected],middlewares:collectMiddlewares(),capabilities:collectCapabilities(),system_prompt:byId('sysPrompt').value})
+      body:JSON.stringify({task,model_config_id:byId('model').value,embedding_config_id:selectedEmbedding(capabilities),
+        frameworks:[...selected],middlewares:collectMiddlewares(),capabilities,system_prompt:byId('sysPrompt').value})
     });
     if(!resp.ok){throw new Error((await resp.json()).detail||resp.statusText);}
     const rec = await resp.json();
@@ -504,7 +513,7 @@ function render(rec){
   const mwTags = [mw.tracing?'Trace':'', mw.prompt_prefix?'提示词注入':'', mw.max_tokens?('预算'+mw.max_tokens):'', mw.memory?('记忆:'+(mw.memory.scope||mw.memory)):'', mw.context_window?('窗口'+(mw.context_window.keep||mw.context_window)):''].filter(Boolean).join(' · ');
   const capTags = [(cap.tools||[]).length?('工具:'+cap.tools.join(',')):'', (cap.skills||[]).length?('Skill:'+cap.skills.join(',')):'', (cap.knowledge||[]).length?('知识库:'+cap.knowledge.join(',')):''].filter(Boolean).join(' · ');
   document.getElementById('resultArea').innerHTML =
-    `<h2 class="sec">对比结果 <span style="font-weight:400;font-size:12px;color:var(--muted)">模型 ${esc(rec.model)} · 总墙钟 ${rec.wall_s}s · ${esc(rec.ts)}${mwTags?' · 中间件: '+esc(mwTags):''}${capTags?' · 能力: '+esc(capTags):''}</span></h2>
+    `<h2 class="sec">对比结果 <span style="font-weight:400;font-size:12px;color:var(--muted)">模型 ${esc(rec.model)}${rec.embedding_source?' · 向量模型 '+esc(rec.embedding_source.name):''} · 总墙钟 ${rec.wall_s}s · ${esc(rec.ts)}${mwTags?' · 中间件: '+esc(mwTags):''}${capTags?' · 能力: '+esc(capTags):''}</span></h2>
      <div class="grid">${cards}</div>`;
 }
 

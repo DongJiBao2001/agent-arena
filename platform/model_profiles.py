@@ -61,7 +61,7 @@ def _cipher():
         return Fernet(path.read_bytes().strip())
 
 
-def normalize_url(value):
+def normalize_url(value, kind="chat"):
     try:
         url = urlsplit(value.strip())
         port = url.port
@@ -80,7 +80,12 @@ def normalize_url(value):
     netloc = f"[{host}]" if ":" in host else host
     if port:
         netloc = f"{netloc}:{port}"
-    path = url.path.rstrip("/").removesuffix("/chat/completions")
+    endpoint = "/embeddings" if kind == "embedding" else "/chat/completions"
+    other_endpoint = "/chat/completions" if kind == "embedding" else "/embeddings"
+    path = url.path.rstrip("/")
+    if path.endswith(other_endpoint):
+        raise ValueError("API 地址与模型类型不匹配，请填写 API 基础地址")
+    path = path.removesuffix(endpoint)
     return urlunsplit((url.scheme, netloc, path, "", ""))
 
 
@@ -101,14 +106,22 @@ def _safe_address(url):
     return str(ips[0])
 
 
-def post_chat(client, profile, payload):
-    url = httpx.URL(profile["base_url"] + "/chat/completions")
+def _post(client, profile, endpoint, payload):
+    url = httpx.URL(profile["base_url"] + endpoint)
     # Connect only to the IP just checked. Keep the provider host for TLS and HTTP.
     target = url.copy_with(host=_safe_address(url))
     headers = {"Host": url.netloc.decode("ascii")}
     if profile["api_key"]:
         headers["Authorization"] = "Bearer " + profile["api_key"]
     return client.post(target, json=payload, headers=headers, extensions={"sni_hostname": url.raw_host.decode("ascii")})
+
+
+def post_chat(client, profile, payload):
+    return _post(client, profile, "/chat/completions", payload)
+
+
+def post_embeddings(client, profile, texts):
+    return _post(client, profile, "/embeddings", {"model": profile["model"], "input": texts})
 
 
 def _path(owner, model_id):
@@ -132,11 +145,12 @@ def list_models(owner):
 def public(model):
     return {key: model[key] for key in ("id", "name", "model", "base_url")} | {
         "has_key": bool(model.get("encrypted_key")),
+        "kind": model.get("kind", "chat"),
     }
 
 
-def create(owner, name, model, url, api_key):
-    url = normalize_url(url)
+def create(owner, name, model, url, api_key, kind="chat"):
+    url = normalize_url(url, kind)
     if not name.strip() or not model.strip():
         raise ValueError("请输入配置名称和模型 ID")
     if any(not 33 <= ord(character) <= 126 for character in api_key):
@@ -145,7 +159,7 @@ def create(owner, name, model, url, api_key):
         if len(list_models(owner)) >= 30:
             raise ValueError("每个浏览器最多保存 30 个模型配置")
         record = {"id": uuid.uuid4().hex[:24], "name": name.strip(), "model": model.strip(),
-                  "base_url": url, "encrypted_key": _cipher().encrypt(api_key.encode("ascii")).decode("ascii")
+                  "base_url": url, "kind": kind, "encrypted_key": _cipher().encrypt(api_key.encode("ascii")).decode("ascii")
                   if api_key else ""}
         write_json(_path(owner, record["id"]), record)
     return public(record)
@@ -155,6 +169,7 @@ def load(owner, model_id):
     record = json.loads(_path(owner, model_id).read_text(encoding="utf-8"))
     encrypted = record.pop("encrypted_key", "")
     record["api_key"] = _cipher().decrypt(encrypted.encode("ascii")).decode("ascii") if encrypted else ""
+    record.setdefault("kind", "chat")
     return record
 
 

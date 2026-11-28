@@ -120,6 +120,8 @@ button:disabled { cursor: not-allowed; opacity: .52; }
 .model-catalog li { display: flex; justify-content: space-between; align-items: start; gap: 13px; }
 .model-catalog .panel-controls { flex-shrink: 0; }
 .model-catalog p { overflow-wrap: anywhere; }
+.model-catalog .model-kind { display: inline-block; margin-left: 7px; padding: 1px 6px; border-radius: 4px; background: var(--purple-bg); color: var(--accent); font-size: 11px; }
+.retrieval-field { margin-bottom: 10px; }
 .fw-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .fw {
   position: relative; display: block; width: 100%; min-height: 47px; padding: 6px 7px 6px 25px;

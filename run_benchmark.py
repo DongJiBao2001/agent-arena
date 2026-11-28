@@ -1,4 +1,4 @@
-"""Run the Arena reimbursement case against a saved local Nexent outlet."""
+"""Run Arena benchmarks against a user-supplied Chat Completions endpoint."""
 
 import argparse
 import asyncio
@@ -11,8 +11,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "platform"))
+from model_profiles import normalize_url
 from model_relay import model_relay
-from nexent_gateway import load_outlet
 from server import FRAMEWORKS, RUNNER_VARIANTS, CompareRequest, list_evaluations, run_compare
 from parallel_audit import SYSTEM_PROMPT as AUDIT_PROMPT, TASK as AUDIT_TASK
 from task_suite import CASES
@@ -50,47 +50,55 @@ async def resource_server():
         await proc.wait()
 
 
-async def benchmark(outlet, model_id, frameworks):
+async def benchmark(model, gateway, frameworks):
     preset = list_evaluations()[0]
     request = CompareRequest(
-        task=preset["task"], model=outlet["model"], frameworks=frameworks,
+        task=preset["task"], model=model, frameworks=frameworks,
         system_prompt=preset["system_prompt"], capabilities=preset["capabilities"],
     )
-    async with resource_server() as mcp_url:
-        os.environ["ARENA_MCP_URL"] = mcp_url
-        with model_relay(outlet) as gateway:
-            print(f"正在运行 {len(request.frameworks)} 个执行项，模型 {request.model}", flush=True)
-            return await run_compare(request, gateway=gateway, model_source={
-                "system": "nexent", "model_id": model_id, "revision": outlet["revision"],
-            })
+    print(f"正在运行 {len(request.frameworks)} 个执行项，模型 {model}", flush=True)
+    print_record(await run_compare(request, gateway=gateway, model_source={"system": "cli"}))
 
 
-async def benchmark_audit(outlet, model_id):
-    with model_relay(outlet) as gateway:
-        source = {"system": "nexent", "model_id": model_id, "revision": outlet["revision"]}
-        for round_no, frameworks in enumerate((AUDIT_FRAMEWORKS, AUDIT_FRAMEWORKS[::-1]), start=1):
-            print(f"真实模型 {outlet['model']}，批量审计第 {round_no}/2 批", flush=True)
-            request = CompareRequest(
-                task=AUDIT_TASK, system_prompt=AUDIT_PROMPT,
-                model=outlet["model"], frameworks=list(frameworks),
-            )
-            print_record(await run_compare(request, gateway=gateway, model_source=source, sequential=True))
+async def benchmark_audit(model, gateway):
+    for round_no, frameworks in enumerate((AUDIT_FRAMEWORKS, AUDIT_FRAMEWORKS[::-1]), start=1):
+        print(f"模型 {model}，批量审计第 {round_no}/2 批", flush=True)
+        request = CompareRequest(
+            task=AUDIT_TASK, system_prompt=AUDIT_PROMPT,
+            model=model, frameworks=list(frameworks),
+        )
+        print_record(await run_compare(request, gateway=gateway, model_source={"system": "cli"}, sequential=True))
 
 
-async def benchmark_suite(outlet, model_id, case_keys, frameworks=None):
-    frameworks = list(FRAMEWORKS) if frameworks is None else frameworks
-    async with resource_server() as mcp_url:
-        os.environ["ARENA_MCP_URL"] = mcp_url
-        with model_relay(outlet) as gateway:
-            source = {"system": "nexent", "model_id": model_id, "revision": outlet["revision"]}
-            for key in case_keys:
-                case = CASES[key]
-                print(f"正在运行 {case['label']}，{len(frameworks)} 项，模型 {outlet['model']}", flush=True)
-                request = CompareRequest(
-                    task=case["task"], model=outlet["model"], frameworks=frameworks,
-                    system_prompt=case["system_prompt"], capabilities=case["capabilities"],
-                )
-                print_record(await run_compare(request, gateway=gateway, model_source=source))
+async def benchmark_suite(model, gateway, case_keys):
+    frameworks = list(FRAMEWORKS)
+    for key in case_keys:
+        case = CASES[key]
+        print(f"正在运行 {case['label']}，{len(frameworks)} 项，模型 {model}", flush=True)
+        request = CompareRequest(
+            task=case["task"], model=model, frameworks=frameworks,
+            system_prompt=case["system_prompt"], capabilities=case["capabilities"],
+        )
+        print_record(await run_compare(request, gateway=gateway, model_source={"system": "cli"}))
+
+
+async def run_benchmark(args, profile):
+    with model_relay(profile) as gateway:
+        if args.compare_maf_audit:
+            await benchmark_audit(profile["model"], gateway)
+            return
+        async with resource_server() as mcp_url:
+            os.environ["ARENA_MCP_URL"] = mcp_url
+            if args.compare_suite or args.suite_case:
+                case_keys = [args.suite_case] if args.suite_case else CASES
+                await benchmark_suite(profile["model"], gateway, case_keys)
+                return
+            frameworks = list(FRAMEWORKS)
+            if args.compare_maf_magentic:
+                frameworks = ["maf", "maf_magentic"]
+            elif args.framework:
+                frameworks = [args.framework]
+            await benchmark(profile["model"], gateway, frameworks)
 
 
 def print_record(record):
@@ -105,8 +113,8 @@ def print_record(record):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model-id", required=True, type=int)
-    parser.add_argument("--container", default="nexent-runtime")
+    parser.add_argument("--model-base-url", required=True, help="OpenAI-compatible API base URL")
+    parser.add_argument("--model-id", required=True, help="Model identifier sent to the provider")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--compare-maf-magentic", action="store_true",
                            help="Compare MAF single-agent and its Magentic workflow on the same case")
@@ -118,19 +126,16 @@ def main():
     selection.add_argument("--framework", choices=(FRAMEWORKS.keys() | RUNNER_VARIANTS.keys()) - set(AUDIT_FRAMEWORKS),
                            help="Run one Arena framework or workflow variant")
     args = parser.parse_args()
-    outlet = load_outlet(args.container, args.model_id)
-    if args.compare_suite or args.suite_case:
-        asyncio.run(benchmark_suite(outlet, args.model_id, [args.suite_case] if args.suite_case else CASES))
-        return
-    if args.compare_maf_audit:
-        asyncio.run(benchmark_audit(outlet, args.model_id))
-        return
-    frameworks = list(FRAMEWORKS)
-    if args.compare_maf_magentic:
-        frameworks = ["maf", "maf_magentic"]
-    elif args.framework:
-        frameworks = [args.framework]
-    print_record(asyncio.run(benchmark(outlet, args.model_id, frameworks)))
+    try:
+        base_url = normalize_url(args.model_base_url)
+    except ValueError as exc:
+        parser.error(str(exc))
+    model = args.model_id.strip()
+    if not model:
+        parser.error("--model-id must not be blank")
+    # The credential remains in this process. The runners use the relay's token.
+    api_key = os.environ.pop("ARENA_BENCHMARK_MODEL_KEY", "").strip()
+    asyncio.run(run_benchmark(args, {"base_url": base_url, "model": model, "api_key": api_key}))
 
 
 if __name__ == "__main__":

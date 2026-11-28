@@ -34,20 +34,30 @@ function feedback(id, text, error=false){
   byId(id).classList.toggle('error', error);
 }
 
-async function refreshModels(preferred=byId('model').value){
+async function refreshModels(saved){
   personalModels = await api('/api/models');
+  const chatModels = personalModels.filter(model => model.kind === 'chat');
+  const embedModels = personalModels.filter(model => model.kind === 'embedding');
   const select = byId('model');
-  select.replaceChildren(...personalModels.map(model => new Option(`${model.name} · ${model.model}`, model.id)));
-  if (!personalModels.length) select.add(new Option('从模型管理添加模型', ''));
-  if (personalModels.some(model => model.id === preferred)) select.value = preferred;
+  const preferred = saved?.kind === 'chat' ? saved.id : select.value;
+  const option = model => new Option(`${model.name} · ${model.model}`, model.id);
+  select.replaceChildren(...chatModels.map(option));
+  if (!chatModels.length) select.add(new Option('从模型管理添加对话模型', ''));
+  if (chatModels.some(model => model.id === preferred)) select.value = preferred;
+  for (const id of ['embeddingModel', 'previewEmbeddingModel']) {
+    const control = byId(id);
+    const value = saved?.kind === 'embedding' ? saved.id : control.value;
+    control.replaceChildren(new Option('仅词法检索', ''), ...embedModels.map(option));
+    if (embedModels.some(model => model.id === value)) control.value = value;
+  }
   const status = byId('gatewayState');
-  status.textContent = personalModels.length ? `已配置 ${personalModels.length} 个模型` : '尚未添加模型';
-  status.classList.toggle('ready', personalModels.length > 0);
+  status.textContent = chatModels.length ? `已配置 ${chatModels.length} 个对话模型` : '尚未添加对话模型';
+  status.classList.toggle('ready', chatModels.length > 0);
   status.classList.remove('problem');
-  byId('modelStatus').textContent = personalModels.length ? '' : '添加模型后即可开始对比。';
-  byId('modelCount').textContent = `${personalModels.length} 个`;
+  byId('modelStatus').textContent = chatModels.length ? '' : '添加对话模型后即可开始对比。';
+  byId('modelCount').textContent = `对话 ${chatModels.length} · 向量 ${embedModels.length}`;
   byId('modelCatalog').innerHTML = personalModels.map(model => `<li>
-    <div><strong>${esc(model.name)}</strong><p>${esc(model.model)}</p>
+    <div><strong>${esc(model.name)}</strong><span class="model-kind">${model.kind==='embedding'?'向量模型':'对话模型'}</span><p>${esc(model.model)}</p>
       <span>${esc(model.base_url)} · ${model.has_key?'已保存 API 密钥':'无认证'}</span></div>
     <div class="panel-controls">
       <button class="soft-button" type="button" data-model-use="${model.id}">在工作台使用</button>
@@ -56,6 +66,15 @@ async function refreshModels(preferred=byId('model').value){
     </div></li>`).join('') || '<li>还没有模型。保存配置后，可以在这里测试连接。</li>';
   updateSelection();
 }
+
+function updateModelFields(){
+  const embedding = byId('modelKind').value === 'embedding';
+  byId('modelProtocolHint').textContent = embedding ? '使用 OpenAI 兼容 Embeddings 接口。' :
+    '使用 OpenAI 兼容 Chat Completions 接口。';
+  byId('modelForm').elements.model.placeholder = embedding ? '例如：my-embedding-model' : '例如：my-chat-model';
+  byId('modelForm').elements.name.placeholder = embedding ? '例如：知识库检索模型' : '例如：我的对话模型';
+}
+byId('modelKind').addEventListener('change', updateModelFields);
 
 function onSubmit(formId, feedbackId, action){
   byId(formId).addEventListener('submit', async event => {
@@ -175,7 +194,9 @@ async function refreshBatches(){
 function updateBatchControls(){
   const model = byId('model');
   const selection = byId('runSelection').textContent;
-  byId('batchConfig').textContent = [model.selectedOptions[0]?.text, selection].filter(Boolean).join(' · ');
+  const embedding = byId('embeddingModel').selectedOptions[0]?.text;
+  const retrieval = collectCapabilities().knowledge?.length ? `知识库检索 ${embedding || '仅词法检索'}` : '';
+  byId('batchConfig').textContent = [model.selectedOptions[0]?.text, selection, retrieval].filter(Boolean).join(' · ');
   byId('batchBtn').disabled = startingBatch || Boolean(activeBatch) ||
     !model.value || !selected.size || !byId('datasetSelect').value;
 }
@@ -205,7 +226,7 @@ function renderBatch(batch){
     <div class="panel-title"><h2>${esc(batch.dataset_name)}</h2><div class="panel-controls">
     <span class="panel-count">${esc(batchLabels[batch.status])} · ${batch.completed}/${batch.total}</span>
     <button type="button" class="soft-button" data-use-config>复用此配置</button></div></div>
-    <p>${esc(batch.model)} · ${batch.frameworks.length} 个框架${batch.error?' · '+esc(batch.error):''}</p>
+    <p>${esc(batch.model)} · ${batch.frameworks.length} 个框架${batch.embedding_source?' · 向量模型 '+esc(batch.embedding_source.name):''}${batch.error?' · '+esc(batch.error):''}</p>
     <table class="data-table"><thead><tr><th scope="col">框架</th><th scope="col">通过 / 已执行</th>
     <th scope="col">平均耗时</th><th scope="col">平均 Token</th><th scope="col">平均模型调用</th><th scope="col">平均工具调用</th></tr></thead>
     <tbody>${results}</tbody></table>
@@ -237,7 +258,7 @@ async function watchBatch(id, quiet=false){
 
 function loadBatchConfig(batch){
   const saved = personalModels.find(model => model.id === batch.model_source?.config_id);
-  const matches = personalModels.filter(model => model.model === batch.model);
+  const matches = personalModels.filter(model => model.kind === 'chat' && model.model === batch.model);
   const model = saved || (matches.length === 1 ? matches[0] : null);
   if (model) byId('model').value = model.id;
   byId('sysPrompt').value = batch.config.system_prompt;
@@ -245,6 +266,9 @@ function loadBatchConfig(batch){
   selected.clear();
   FRAMEWORKS.filter(item => batch.frameworks.includes(item.id)).forEach(item => selected.add(item.id));
   const cap = batch.config.capabilities || {};
+  const embeddingId = batch.embedding_source?.config_id;
+  const embedding = personalModels.find(model => model.kind === 'embedding' && model.id === embeddingId);
+  byId('embeddingModel').value = embedding?.id || '';
   byId('capNative').checked = !!cap.native_mount;
   const missing = [];
   for (const [selector, key] of [['.capTool','tools'], ['.capSkill','skills'], ['.capKb','knowledge']]) {
@@ -257,21 +281,30 @@ function loadBatchConfig(batch){
     byId('model').value ? '已载入原批次的框架和资源，运行时使用当前选中的模型。' :
     '已载入原批次的框架和资源。添加模型后即可运行。'];
   if (missing.length) message.push(`缺少 ${missing.length} 项原批次资源。`);
-  feedback('batchFeedback', message.join(' '), missing.length > 0);
+  if (embeddingId && !embedding) message.push('原向量模型已不可用，当前选择仅词法检索。');
+  feedback('batchFeedback', message.join(' '), missing.length > 0 || Boolean(embeddingId && !embedding));
 }
 
 onSubmit('modelForm', 'modelFeedback', async (data, form) => {
   const saved = await api('/api/models', 'POST', Object.fromEntries(data));
   form.reset();
-  await refreshModels(saved.id);
-  return `已保存 ${saved.name}，并设为当前选中的模型。`;
+  updateModelFields();
+  await refreshModels(saved);
+  return saved.kind === 'embedding' ? `已保存 ${saved.name}，已选为知识库向量模型。` :
+    `已保存 ${saved.name}，并设为当前选中的对话模型。`;
 });
 byId('modelCatalog').addEventListener('click', async event => {
   const button = event.target.closest('[data-model-use], [data-model-test], [data-model-delete]');
   if (!button) return;
   const {modelUse, modelTest, modelDelete} = button.dataset;
   if (modelUse) {
-    byId('model').value = modelUse;
+    const model = personalModels.find(item => item.id === modelUse);
+    if (model?.kind === 'embedding') {
+      byId('embeddingModel').value = modelUse;
+      byId('capSettings').open = true;
+    } else {
+      byId('model').value = modelUse;
+    }
     updateSelection();
     location.hash = 'compare';
     return;
@@ -281,8 +314,9 @@ byId('modelCatalog').addEventListener('click', async event => {
   try {
     if (modelTest) {
       feedback('modelActionFeedback', '正在发送一条测试请求…');
-      await api(`/api/models/${modelTest}/test`, 'POST');
-      feedback('modelActionFeedback', '连接成功，服务返回了有效的 Chat Completions 响应。');
+      const result = await api(`/api/models/${modelTest}/test`, 'POST');
+      feedback('modelActionFeedback', result.dimensions ?
+        `连接成功，向量维度为 ${result.dimensions}。` : '连接成功，服务返回了有效的 Chat Completions 响应。');
     } else {
       await api(`/api/models/${modelDelete}`, 'DELETE');
       await refreshModels();
@@ -335,11 +369,16 @@ onSubmit('searchForm', 'searchFeedback', async () => {
   const query = byId('previewQuery').value.trim();
   byId('searchResults').replaceChildren();
   if (!kb || !query) throw new Error('请选择知识库并输入查询。');
-  const data = await api(`/api/kb/${encodeURIComponent(kb)}/search?q=${encodeURIComponent(query)}`);
-  if (byId('docKbSel').value !== kb) return '';
+  const params = new URLSearchParams({q:query});
+  const embedding = byId('previewEmbeddingModel').value;
+  if (embedding) params.set('embedding_config_id', embedding);
+  const data = await api(`/api/kb/${encodeURIComponent(kb)}/search?${params}`);
+  if (byId('docKbSel').value !== kb || byId('previewEmbeddingModel').value !== embedding) return '';
   byId('searchResults').innerHTML = data.hits.map(hit =>
     `<li><strong>${esc(hit.doc)}</strong><span>${hit.mode==='hybrid'?'向量 + 词法':'词法匹配'} · ${hit.score}</span><p>${esc(hit.chunk)}</p></li>`).join('');
-  return data.hits.length ? `找到 ${data.hits.length} 条片段。` : '未检索到相关片段。';
+  const summary = data.hits.length ? `找到 ${data.hits.length} 条片段。` : '未检索到相关片段。';
+  if (data.backend?.last_error) return `${summary} ${data.backend.last_error}，结果包含词法匹配。`;
+  return data.backend?.dimensions ? `${summary} 向量模型 ${data.backend.backend} · ${data.backend.dimensions} 维` : summary;
 });
 onSubmit('datasetForm', 'datasetFeedback', async (data, form) => {
   const file = validateFile(data.get('file'), 1_000_000);
@@ -352,9 +391,10 @@ onSubmit('batchForm', 'batchFeedback', async () => {
   if (startingBatch || activeBatch) throw new Error('已有批次正在执行。');
   startingBatch = true;
   try {
+    const capabilities = collectCapabilities();
     const batch = await api(`/api/datasets/${encodeURIComponent(byId('datasetSelect').value)}/runs`, 'POST', {
       model_config_id:byId('model').value, frameworks:[...selected], system_prompt:byId('sysPrompt').value,
-      capabilities:collectCapabilities()
+      embedding_config_id:selectedEmbedding(capabilities), capabilities
     });
     activeBatch = batch.id;
     history.replaceState(null, '', `#datasets?batch=${encodeURIComponent(batch.id)}`);

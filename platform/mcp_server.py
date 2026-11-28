@@ -103,6 +103,10 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
             text=f"error: tool '{name}' is not enabled for this task. "
                  f"enabled: {', '.join(allowed)}")]
     arguments = dict(arguments or {})
+    if name == "search_knowledge":
+        # The tool request cannot supply its own access scope.
+        arguments.pop("knowledge_ticket", None)
+        arguments.pop("kb_ids", None)
     # Pin resource access to the task's selection so the model cannot
     # wander into unselected skills / knowledge bases.
     if name == "load_skill" and scope.get("skills"):
@@ -118,6 +122,8 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
                 text=f"error: kb '{arguments['kb']}' not selected. "
                      f"available: {', '.join(scope['kb'])}")]
         arguments["kb_ids"] = scope["kb"]
+        if scope.get("knowledge_ticket"):
+            arguments["knowledge_ticket"] = scope["knowledge_ticket"]
     remote = external.tool_spec(name)
     result = await external.call_remote(*remote, arguments) if remote else (
         "error: external MCP tool was removed" if external.TOOL_ID.fullmatch(name) else
@@ -173,6 +179,8 @@ def build_app(port: int):
 
         fields = ("tools", "skills", "kb")
         selection = {key: _csv(key) for key in fields} if any(key in qs for key in fields) else {}
+        if selection and qs.get("knowledge_ticket"):
+            selection["knowledge_ticket"] = qs["knowledge_ticket"][0]
         token = _current_scope.set(selection)
         try:
             await manager.handle_request(scope, receive, send)
