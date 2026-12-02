@@ -5,9 +5,34 @@
 import asyncio
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import run_and_emit, client_kwargs, mcp_url  # noqa: E402
+from trace_timing import timing, tool_parent  # noqa: E402
+
+
+def _skill_tracer(trace, framework):
+    from agentscope.message import ToolResultState
+    from agentscope.middleware import MiddlewareBase
+    from agentscope.tool import ToolResponse
+
+    class SkillTracer(MiddlewareBase):
+        async def on_acting(self, agent, input_kwargs, next_handler):
+            call = input_kwargs["tool_call"]
+            started = time.perf_counter() if call.name == "Skill" else None
+            async for item in next_handler(**input_kwargs):
+                if started is not None and isinstance(item, ToolResponse):
+                    ended = time.perf_counter()
+                    text = "\n".join(block.text for block in item.content if block.type == "text")
+                    trace.append({"kind": "tool", "framework": framework, "tool": call.name, "call_id": call.id,
+                                  "parent_seq": tool_parent(trace, framework, call.name, call.id), "native": True,
+                                  "arguments": str(call.input)[:200], "result": text[:400],
+                                  "tool_ok": item.state == ToolResultState.SUCCESS,
+                                  "timing_basis": "local-tool", **timing(started, ended, "sdk")})
+                yield item
+
+    return SkillTracer()
 
 
 def main(cfg, trace):
@@ -45,6 +70,7 @@ def main(cfg, trace):
             str(SKILLS_DIR / s) for s in (cap.get("skills") or [])
             if (SKILLS_DIR / s).is_dir()
         ]
+        cfg["_runtime_evidence"]["native_skill_files"] = bool(skill_dirs)
         toolkit = Toolkit(mcps=[mcp], skills_or_loaders=skill_dirs)
     else:
         toolkit = Toolkit(tools=[])
@@ -58,6 +84,8 @@ def main(cfg, trace):
         agent_kwargs["state"] = AgentState(
             permission_context=PermissionContext(mode=PermissionMode.BYPASS),
         )
+        if skill_dirs and (cfg.get("middlewares") or {}).get("tracing", True):
+            agent_kwargs["middlewares"] = [_skill_tracer(trace, cfg.get("framework") or "agentscope")]
     agent = Agent(
         name="BenchAgent",
         system_prompt=cfg.get("system_prompt") or "You are a helpful assistant.",

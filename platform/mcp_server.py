@@ -32,6 +32,7 @@ empty or omitted category grants no access to that category.
 import argparse
 import json
 import sys
+import time
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -42,6 +43,7 @@ sys.path.insert(0, str(ROOT))
 
 import capabilities as caps  # noqa: E402
 import external_mcp as external  # noqa: E402
+from trace_timing import record_mcp  # noqa: E402
 from anyio import to_thread  # noqa: E402
 import mcp.types as types  # noqa: E402
 from mcp.server import Server  # noqa: E402
@@ -97,40 +99,53 @@ async def list_tools() -> list[types.Tool]:
 
 @server.call_tool()
 async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
+    started = time.perf_counter()
+    result = "error: tool execution was interrupted"
+    receipt = {"sources": [], "skip_reason": "not_dispatched"}
+    try:
+        contents = await _call_scoped_tool(name, arguments, receipt)
+        result = "\n".join(item.text for item in contents)
+        return contents
+    finally:
+        record_mcp(_scope().get("trace_capture"), name, arguments or {},
+                   result, started, time.perf_counter(), **receipt)
+
+
+async def _call_scoped_tool(name, arguments, receipt):
+    def reject(reason, message):
+        receipt["skip_reason"] = reason
+        return [types.TextContent(type="text", text=message)]
+
     scope = _scope()
     allowed = _allowed_tools(scope)
     if name not in allowed:
-        return [types.TextContent(
-            type="text",
-            text=f"error: tool '{name}' is not enabled for this task. "
-                 f"enabled: {', '.join(allowed)}")]
+        return reject("not_exposed", f"error: tool '{name}' is not enabled for this task. "
+                      f"enabled: {', '.join(allowed)}")
     arguments = dict(arguments or {})
     if name == "search_knowledge":
         # The tool request cannot supply its own access scope.
         arguments.pop("knowledge_ticket", None)
         arguments.pop("kb_ids", None)
+        arguments["evidence"] = receipt["sources"]
     # Pin resource access to the task's selection so the model cannot
     # wander into unselected skills / knowledge bases.
     if name == "load_skill" and scope.get("skills"):
         if arguments.get("name") not in scope["skills"]:
-            return [types.TextContent(
-                type="text",
-                text=f"error: skill '{arguments.get('name')}' not selected. "
-                     f"available: {', '.join(scope['skills'])}")]
+            return reject("outside_scope", f"error: skill '{arguments.get('name')}' not selected. "
+                          f"available: {', '.join(scope['skills'])}")
     if name == "search_knowledge" and scope.get("kb"):
         if arguments.get("kb") and arguments["kb"] not in scope["kb"]:
-            return [types.TextContent(
-                type="text",
-                text=f"error: kb '{arguments['kb']}' not selected. "
-                     f"available: {', '.join(scope['kb'])}")]
+            return reject("outside_scope", f"error: kb '{arguments['kb']}' not selected. "
+                          f"available: {', '.join(scope['kb'])}")
         arguments["kb_ids"] = scope["kb"]
         if scope.get("knowledge_ticket"):
             arguments["knowledge_ticket"] = scope["knowledge_ticket"]
     remote = external.tool_spec(name)
-    result = await external.call_remote(*remote, arguments) if remote else (
-        "error: external MCP tool was removed" if external.TOOL_ID.fullmatch(name) else
-        await to_thread.run_sync(caps.execute_tool, name, arguments)
-    )
+    if not remote and external.TOOL_ID.fullmatch(name):
+        return reject("not_exposed", "error: external MCP tool was removed")
+    receipt["skip_reason"] = None
+    result = (await external.call_remote(*remote, arguments) if remote else
+              await to_thread.run_sync(caps.execute_tool, name, arguments))
     return [types.TextContent(type="text", text=str(result))]
 
 
@@ -183,6 +198,8 @@ def build_app(port: int):
         selection = {key: _csv(key) for key in fields} if any(key in qs for key in fields) else {}
         if selection and qs.get("knowledge_ticket"):
             selection["knowledge_ticket"] = qs["knowledge_ticket"][0]
+        if selection and qs.get("trace_capture"):
+            selection["trace_capture"] = qs["trace_capture"][0]
         token = _current_scope.set(selection)
         try:
             await manager.handle_request(scope, receive, send)

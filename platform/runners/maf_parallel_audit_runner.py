@@ -17,7 +17,7 @@ def main(cfg, trace):
 
     mode = cfg["framework"]
     steps = []
-    started = time.perf_counter()
+    started = cfg.get("trace_origin", time.perf_counter())
 
     async def audit(name, prompt):
         began = time.perf_counter()

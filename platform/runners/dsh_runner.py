@@ -30,7 +30,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import read_input, emit, mcp_url  # noqa: E402
+from _common import mcp_url, run_and_emit  # noqa: E402
+from trace_timing import argument_key, timing, tool_ok, tool_parent  # noqa: E402
 
 PLATFORM = Path(__file__).resolve().parent.parent
 DSH_RT = PLATFORM / "dsh-runtime"
@@ -153,6 +154,7 @@ def _setup_home(cfg, port, run_dir):
         for d in sorted((PLATFORM / "skills").iterdir()):
             if d.is_dir() and d.name in wanted:
                 shutil.copytree(d, skills_root / d.name, dirs_exist_ok=True)
+        cfg["_runtime_evidence"]["native_skill_files"] = any(skills_root.iterdir())
         env["ARENA_SKILLS_DIR"] = str(skills_root)
         env["ARENA_MCP_URL"] = mcp_url(cfg)
         patch += """
@@ -186,95 +188,99 @@ def _setup_home(cfg, port, run_dir):
     return home, env
 
 
-def _collect_session_tokens(home):
-    """Read usage from plain-text session JSONL logs.
+def _read_session_metrics(home):
+    """Read usage and matching tool dispatch/commit events from session JSONL.
 
     Session dir names embed the full workspace cwd, which easily exceeds
     the Windows MAX_PATH limit; use the \\\\?\\ long-path prefix.
     """
     total = 0
     found = False
-    root = "\\\\?\\" + str(Path(home).resolve() / "sessions")
+    spans = {}
+    ambiguous = set()
+    root = str(Path(home).resolve() / "sessions")
+    if os.name == "nt":
+        root = "\\\\?\\" + root
     for dirpath, _dirs, files in os.walk(root):
         for name in files:
             if not name.endswith(".jsonl"):
                 continue
             p = os.path.join(dirpath, name)
             try:
-                text = open(p, encoding="utf-8", errors="replace").read()
+                with open(p, encoding="utf-8", errors="replace") as file:
+                    lines = file.readlines()
             except OSError:
                 continue
-            for line in text.splitlines():
+            dispatches = {}
+            for line in lines:
                 try:
                     ev = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if ev.get("type") == "assistant/message":
-                    u = (ev.get("data") or {}).get("usage") or {}
+                event_type = ev.get("type")
+                data = ev.get("data") or {}
+                if event_type == "assistant/message":
+                    u = data.get("usage") or {}
                     if u:
                         found = True
                         total += u.get("totalTokens") or (
                             (u.get("inputTokens") or 0) + (u.get("outputTokens") or 0))
-    return total if found else None
+                elif event_type == "tool/call":
+                    dispatches[ev.get("seq")] = (data.get("callId"), ev.get("time"))
+                elif event_type == "tool/result" and ev.get("surfaceOp") == "append":
+                    call_id = (data.get("message") or {}).get("toolCallId")
+                    sources = ev.get("sourceEventSeqs") or []
+                    if len(sources) != 1 or sources[0] not in dispatches:
+                        continue
+                    dispatched_id, started = dispatches[sources[0]]
+                    ended = ev.get("time")
+                    if not call_id or dispatched_id != call_id or type(started) is not int or type(ended) is not int or ended < started:
+                        continue
+                    if call_id in spans:
+                        ambiguous.add(call_id)
+                    spans[call_id] = (started, ended)
+    return (total if found else None), {key: value for key, value in spans.items() if key not in ambiguous}
 
 
-def _events_to_trace(events, llm_trace):
-    """Merge dsh tool events with proxy-recorded LLM entries into one trace."""
-    trace = []
-    # In native mode the transport also reconstructs tool steps from the
-    # request history; dsh's own NDJSON tool events are richer (real
-    # results), so drop the reconstructed duplicates when events exist.
-    has_ndjson_tools = any(e.get("type") == "tool_call" for e in events)
-
-    def keep(entry):
-        return not (has_ndjson_tools and entry.get("kind") == "tool"
-                    and entry.get("native"))
-
-    llm_iter = (e for e in llm_trace if keep(e))
-    pending_tools = []
-
-    def flush_tools():
-        for t in pending_tools:
-            t["seq"] = len(trace) + 1
-            trace.append(t)
-        pending_tools.clear()
-
-    for ev in events:
-        ty = ev.get("type")
-        if ty == "tool_call":
-            pending_tools.append({
-                "kind": "tool", "tool": ev.get("tool"),
-                "arguments": json.dumps(ev.get("input"), ensure_ascii=False)[:200],
-                "result": "", "elapsed_s": 0, "native": True,
-            })
-        elif ty == "tool_result":
-            res = str(ev.get("result") or "")[:400]
-            for t in reversed(pending_tools):
-                if not t["result"]:
-                    t["result"] = res
-                    break
-        elif ty == "status" and ev.get("phase") == "step_end":
-            # one LLM step finished: its call precedes the tool executions
-            entry = next(llm_iter, None)
-            if entry:
-                entry = dict(entry)
-                entry["seq"] = len(trace) + 1
-                trace.append(entry)
-            flush_tools()
-    # remaining LLM entries (final answer step etc.)
-    for entry in llm_iter:
-        entry = dict(entry)
-        entry["seq"] = len(trace) + 1
-        trace.append(entry)
-    flush_tools()
-    return trace
+def _events_to_trace(events, llm_trace, framework, spans, clock, finished):
+    """Match headless results to durable session events by call ID."""
+    results = {event["callId"]: event for event in events
+               if event.get("type") == "tool_result" and event.get("callId")}
+    existing = {entry.get("call_id"): entry for entry in llm_trace
+                if entry.get("timing_source") == "observed"}
+    observed = []
+    wall_ms, monotonic = clock
+    for event in events:
+        if event.get("type") != "tool_call" or event.get("callId") not in results:
+            continue
+        call_id = event["callId"]
+        result = results[call_id]
+        text = str(result.get("result") or "")
+        entry = {
+            "kind": "tool", "tool": event.get("tool"), "call_id": call_id, "framework": framework,
+            "arguments": json.dumps(event.get("input"), ensure_ascii=False)[:200],
+            "_argument_key": argument_key(event.get("input")),
+            "result": text[:400], "tool_ok": result.get("status") == "completed" and tool_ok(text),
+            "elapsed_s": None, "native": True, "timing_source": "sdk",
+        }
+        if call_id in spans:
+            started, ended = (monotonic + (stamp - wall_ms) / 1000 for stamp in spans[call_id])
+            if monotonic <= started <= ended <= finished:
+                entry.update(timing(started, ended, "sdk"), timing_basis="dsh-session")
+        if call_id in existing:
+            existing[call_id].update(entry)
+        else:
+            entry["parent_seq"] = tool_parent(llm_trace, framework, event.get("tool"), call_id)
+            observed.append(entry)
+    return llm_trace + observed
 
 
-def main(cfg):
+def main(cfg, llm_trace):
     if not DSH_BIN.exists():
         raise RuntimeError("dsh not installed (platform/dsh-runtime)")
+    package = json.loads((DSH_BIN.parent.parent / "package.json").read_text(encoding="utf-8"))
+    cfg["_runtime_evidence"]["sdk_version"] = package.get("version")
     port = _free_port()
-    llm_trace = []
     _start_proxy(cfg, llm_trace, port)
 
     # Short run dir: session log paths embed the cwd and Windows caps
@@ -288,11 +294,15 @@ def main(cfg):
     cmd = ["node", str(DSH_BIN), "--profile", "headless", "--json",
            "--permission-mode", "workspace-write",
            "--approval-policy", "never", "-"]
+    before = time.perf_counter()
+    wall_ms = time.time_ns() / 1_000_000
+    clock = wall_ms, (before + time.perf_counter()) / 2
     proc = subprocess.run(
         cmd, input=cfg["task"].encode("utf-8"),
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         cwd=str(ws), env=env, timeout=240,
     )
+    finished = time.perf_counter()
     events = []
     for line in proc.stdout.decode("utf-8", errors="replace").splitlines():
         line = line.strip()
@@ -301,6 +311,9 @@ def main(cfg):
                 events.append(json.loads(line))
             except json.JSONDecodeError:
                 pass
+    tokens, spans = _read_session_metrics(home)
+    if (cfg.get("middlewares") or {}).get("tracing", True):
+        llm_trace[:] = _events_to_trace(events, llm_trace, cfg.get("framework") or "dsh", spans, clock, finished)
     final = next((e for e in reversed(events) if e.get("type") == "final"), None)
     err_ev = next((e for e in events if e.get("type") == "error"), None)
     if proc.returncode != 0 or final is None:
@@ -312,22 +325,11 @@ def main(cfg):
     if reason.get("kind") not in (None, "completed") and not answer:
         raise RuntimeError(f"dsh turn ended: {reason}")
 
-    trace = _events_to_trace(events, llm_trace)
-    tokens = _collect_session_tokens(home)
     if tokens is None:
         tokens = sum((t.get("tokens") or {}).get("total") or 0
                      for t in llm_trace) or None
-    return answer, tokens, None, trace
+    return answer, tokens, None
 
 
 if __name__ == "__main__":
-    cfg = read_input()
-    trace = []
-    t0 = time.time()
-    try:
-        answer, tokens, steps, trace = main(cfg)
-        emit(answer=answer, elapsed_s=time.time() - t0, tokens=tokens,
-             steps=steps, trace=trace)
-    except Exception as e:  # noqa: BLE001
-        emit(elapsed_s=time.time() - t0,
-             error=f"{type(e).__name__}: {e}", trace=trace)
+    run_and_emit(main)

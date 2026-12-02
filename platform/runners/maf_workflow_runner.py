@@ -15,7 +15,7 @@ def main(cfg, trace):
     from agent_framework import WorkflowBuilder, WorkflowContext, executor
 
     steps = []
-    started = time.perf_counter()
+    started = cfg.get("trace_origin", time.perf_counter())
 
     def mark(name, began):
         steps.append({"node": name, "start_s": round(began - started, 4),

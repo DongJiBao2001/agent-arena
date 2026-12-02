@@ -91,24 +91,34 @@ tr.trow.sel{background:var(--purple-bg)}
 .mechanism-tag{font-size:11px;line-height:1.5;border-radius:4px;padding:1px 6px;background:#e9eff8;color:#28476e}
 .answerbox{white-space:pre-wrap;font-size:13px;border:1px solid var(--border);border-radius:8px;padding:12px;max-height:300px;overflow:auto;margin-top:10px;background:#fff}
 .tracewrap{max-height:520px;overflow:auto;margin-top:8px}
-.wf{display:flex;margin-top:10px;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:#fff}
-.wf-left{width:300px;min-width:240px;border-right:1px solid var(--border);padding:8px 0;max-height:560px;overflow:auto}
-.wf-right{flex:1;position:relative;padding:8px 12px;max-height:560px;overflow:auto}
-.wf-row{display:flex;align-items:center;height:34px;padding:0 10px;cursor:pointer;gap:6px;border-bottom:1px solid transparent}
+.trace-toggle{border:none;background:none;color:var(--purple);width:20px;margin-right:4px;cursor:pointer}
+.trace-toggle::before{content:'▸'}
+.trace-toggle[aria-expanded="true"]::before{content:'▾'}
+tr.trace-expanded>td{padding:0 12px 12px;text-align:left;background:#f7f9fc;border-bottom:1px solid var(--border)}
+.trace-expanded article{margin:0;border:1px solid var(--border);border-radius:8px;padding:14px;background:#fff}
+.wf{margin-top:10px;border:1px solid var(--border);border-radius:8px;overflow:auto;max-height:440px;background:#fff}
+.wf-line{display:grid;grid-template-columns:300px minmax(270px,1fr);border-bottom:1px solid var(--border)}
+.wf-line:last-child{border-bottom:none}
+.wf.untimed .wf-line{grid-template-columns:minmax(0,1fr)}
+.wf-head{position:sticky;top:0;z-index:1;background:#f7f9fc}
+.wf-row{display:flex;align-items:center;width:100%;height:34px;text-align:left;padding:0 10px;cursor:pointer;gap:7px;
+  background:transparent;color:var(--text);font:inherit;border:none;border-right:1px solid var(--border)}
 .wf-row:hover{background:var(--purple-bg)}
 .wf-row.sel{background:var(--purple-bg)}
 .wf-row .ic{width:14px;height:14px;flex-shrink:0;border-radius:3px}
 .wf-row .nm{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
 .wf-row .dur{font-size:11px;color:var(--muted);flex-shrink:0;font-variant-numeric:tabular-nums}
-.wf-row.lv1{padding-left:26px}
-.wf-row.lv2{padding-left:42px}
-.wf-track{position:relative;height:34px}
-.wf-bar{position:absolute;top:7px;height:20px;border-radius:4px;min-width:3px;cursor:pointer;display:flex;align-items:center;padding:0 6px;font-size:11px;color:#fff;white-space:nowrap;overflow:hidden}
+.wf-track,.wf-axis{position:relative;min-width:0;margin:0 12px}
+.wf-track{height:34px;background:repeating-linear-gradient(to right,var(--border) 0 1px,transparent 1px 20%)}
+.wf-bar{position:absolute;top:8px;height:18px;border:0;border-radius:4px;cursor:pointer}
 .wf-bar:hover{filter:brightness(1.1)}
 .wf-bar.sel{outline:2px solid var(--text);outline-offset:1px}
-.wf-grid{position:absolute;top:0;bottom:0;width:1px;background:var(--bg)}
-.wf-axis{position:relative;height:22px;font-size:10px;color:var(--muted);border-bottom:1px solid var(--border);margin-bottom:4px}
-.wf-axis span{position:absolute;transform:translateX(-50%)}
+.wf-unplaced{display:block;padding-left:8px;color:var(--muted);font-size:11px;line-height:34px}
+.wf-axis{height:25px;font-size:10px;color:var(--muted)}
+.wf-axis span{position:absolute;top:4px;transform:translateX(-50%);white-space:nowrap}
+.wf-axis span:first-child{transform:none}
+.wf-axis span:last-child{transform:translateX(-100%)}
+.wf-heading{padding:4px 10px;font-size:11px;color:var(--muted)}
 .wf-detail{border-top:1px dashed var(--border);margin-top:10px;padding-top:10px}
 .wf-detail pre{white-space:pre-wrap;font-size:11px;background:var(--bg);border-radius:6px;padding:8px;margin-top:6px;max-height:220px;overflow:auto}
 .wf-legend{display:flex;gap:14px;font-size:11px;color:var(--muted);margin-top:8px;flex-wrap:wrap}
@@ -139,6 +149,10 @@ tr.trow.sel{background:var(--purple-bg)}
   <div class="card">
     <div class="filters">
       <div>
+        <label for="batchFilter">评测批次</label>
+        <select id="batchFilter" style="max-width:340px"><option value="">全部批次</option></select>
+      </div>
+      <div>
         <label>模型过滤</label>
         <select id="modelFilter"><option value="">全部模型</option></select>
       </div>
@@ -164,11 +178,15 @@ tr.trow.sel{background:var(--purple-bg)}
       </div>
       <div>
         <label for="measurementFilter">计量口径</label>
-        <select id="measurementFilter"><option value="">全部口径</option><option value="gateway-v2">逐网关请求</option><option value="legacy">历史口径</option></select>
+        <select id="measurementFilter"><option value="">全部口径</option><option value="gateway-v3">实测与框架回传分列</option><option value="gateway-v2">逐网关请求（旧版）</option><option value="legacy">历史口径</option></select>
       </div>
       <div>
         <label for="configFilter">运行配置</label>
         <select id="configFilter" style="max-width:300px"><option value="">全部配置</option></select>
+      </div>
+      <div>
+        <label for="cohortFilter">可比样本组</label>
+        <select id="cohortFilter" style="max-width:320px"><option value="">全部样本组</option></select>
       </div>
       <button class="refresh" onclick="loadData()">刷新统计</button>
       <span class="hint" id="filterInfo" style="margin:0"></span>
@@ -186,19 +204,22 @@ tr.trow.sel{background:var(--purple-bg)}
   </main>
 </div>
 
+<script src="/static/trace-ui.js"></script>
 <script>
 let DATA = null;
-let sortKey = 'avg_elapsed_s', sortAsc = true;
+let sortKey = 'label', sortAsc = true;
 let selFw = null;
 let charts = {};
 let curTab = 'stats';
 let TRACES = [];
 let tSortKey = 'ts', tSortAsc = false;
 let selTrace = null;
+let traceRequest = 0;
+let statsRequest = 0;
 const COLORS = ['#534ab7','#0f6e56','#185fa5','#854f0b','#a32d2d','#993556','#3B6D11','#0C447C','#712B13','#26215C','#085041','#5F5E5A','#BA7517'];
 
 function esc(s){const d=document.createElement('div');d.textContent=s??'';return d.innerHTML.replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
-function fmt(v,suf=''){return v==null?'—':v+suf;}
+function fmt(v,suf=''){return v==null?'—':(suf==='s'?Number(v.toFixed(3)):v)+suf;}
 function percent(v){return v==null?'—':Math.round(v*100)+'%';}
 function mechanismTags(tags){
   return tags?.length ? `<div class="mechanism-tags" aria-label="运行机制">${tags.map(tag=>`<span class="mechanism-tag">${esc(tag)}</span>`).join('')}</div>` : '';
@@ -217,33 +238,47 @@ function switchTab(t){
   if(t==='trace') loadTraces();
 }
 
+const namedFilters = {batch:'batchFilter', model:'modelFilter', task_exact:'taskSelect', task:'taskFilter',
+  case:'caseFilter', resource_mode:'modeFilter', measurement:'measurementFilter', config_id:'configFilter', cohort:'cohortFilter'};
+
 function filterQS(){
   const qs = new URLSearchParams();
-  const model=document.getElementById('modelFilter').value;
-  const taskExact=document.getElementById('taskSelect').value;
-  const task=document.getElementById('taskFilter').value.trim();
-  if(model) qs.set('model',model);
-  if(taskExact) qs.set('task_exact',taskExact);
-  if(task) qs.set('task',task);
-  for(const [param,id] of [['case','caseFilter'],['resource_mode','modeFilter'],['measurement','measurementFilter'],['config_id','configFilter']]){
-    const value = document.getElementById(id).value;
+  for(const [param,id] of Object.entries(namedFilters)){
+    const selected = document.getElementById(id).value;
+    const value = param==='task' ? selected.trim() : selected;
     if(value) qs.set(param,value);
   }
   return qs;
 }
 
 async function loadData(){
+  const request = ++statsRequest;
   const qs = filterQS();
+  const batch = qs.get('batch')||'';
   const model = qs.get('model')||'';
   const taskExact = qs.get('task_exact')||'';
   const task = qs.get('task')||'';
   const cfg = qs.get('config_id')||'';
   document.getElementById('main').innerHTML='<div class="card status"><span class="spin"></span>正在聚合历史数据...</div>';
   try{
-    DATA = await fetch('/api/aggregate?'+qs.toString()).then(r=>r.json());
+    const data = await fetch('/api/aggregate?'+qs.toString()).then(r=>{
+      if(!r.ok) throw new Error(r.status);
+      return r.json();
+    });
+    if(request!==statsRequest) return;
+    DATA = data;
   }catch(e){
-    document.getElementById('main').innerHTML='<div class="card empty">加载失败：'+esc(e.message)+'</div>';return;
+    if(request===statsRequest) document.getElementById('main').innerHTML='<div class="card empty">加载失败：'+esc(e.message)+'</div>';
+    return;
   }
+  const bf = document.getElementById('batchFilter');
+  const batchOptions = (DATA.batches||[]).map(item=>new Option(
+    `${item.latest.slice(5,16)} · ${item.model} · ${item.runs} 次 · ${item.id.slice(0,8)}`,item.id,false,item.id===batch
+  ));
+  if(batch && !batchOptions.some(option=>option.value===batch)){
+    batchOptions.unshift(new Option('当前工作区无此批次',batch,false,true));
+  }
+  bf.replaceChildren(new Option('全部批次',''), ...batchOptions);
   // populate model filter once
   const mf = document.getElementById('modelFilter');
   if(mf.options.length<=1 && DATA.models.length){
@@ -255,7 +290,7 @@ async function loadData(){
   ff.replaceChildren(new Option('全部框架',''), ...DATA.frameworks.map(f=>new Option(f.label,f.id,false,f.id===cur)));
   // populate task picker (refresh when model filter changes)
   const ts = document.getElementById('taskSelect');
-  const sig = DATA.models.join('|')+'#'+model;
+  const sig = DATA.models.join('|')+'#'+model+'#'+batch;
   if(ts.dataset.sig!==sig){
     ts.dataset.sig=sig;
     ts.innerHTML = '<option value="">全部任务</option>'+DATA.tasks.map(t=>{
@@ -270,7 +305,14 @@ async function loadData(){
       c.middlewares.join('、'), c.prompt_known?c.id.slice(0,8):'历史 '+c.id.slice(7,15)].filter(Boolean).join(' · ');
     return new Option(label,c.id,false,c.id===cfg);
   }));
-  document.getElementById('filterInfo').textContent = `${scope} · 共 ${DATA.total_runs} 次运行 · ${DATA.frameworks.length} 个框架有数据`;
+  document.getElementById('cohortFilter').replaceChildren(new Option('全部样本组',''), ...(DATA.cohorts||[]).map(c=>{
+    const label = [traceExecutionLabel({track:c.track}), traceResourceLabel(c.mode), c.model, c.task.slice(0,32),
+      c.provider_mode==='deterministic_fixture'?'固定模型响应':'', c.id.slice(0,6), c.samples+' 条'].filter(Boolean).join(' · ');
+    return new Option(label,c.id,false,c.id===qs.get('cohort'));
+  }));
+  const batchScope = batch ? `批次 ${batch.slice(0,8)} · ` : '';
+  document.getElementById('filterInfo').textContent = `${batchScope}${scope} · 共 ${DATA.total_runs} 次运行 · ${DATA.frameworks.length} 个框架有数据`;
+  if(!DATA.frameworks.some(row=>row.id===selFw)) selFw=null;
   renderAll();
   if(curTab==='trace') loadTraces();
 }
@@ -280,19 +322,14 @@ function sortedFws(){
   fws.sort((a,b)=>{
     let x=a[sortKey],y=b[sortKey];
     if(x==null&&y==null)return 0; if(x==null)return 1; if(y==null)return -1;
-    return sortAsc? x-y : y-x;
+    const difference = typeof x==='string' ? x.localeCompare(y) : x-y;
+    return sortAsc ? difference : -difference;
   });
   return fws;
 }
 function setSort(k){
   if(sortKey===k)sortAsc=!sortAsc;else{sortKey=k;sortAsc=true;}
   renderAll();
-}
-
-function bestOf(key,asc=true){
-  const vals=DATA.frameworks.map(f=>f[key]).filter(v=>v!=null);
-  if(!vals.length)return null;
-  return asc?Math.min(...vals):Math.max(...vals);
 }
 
 function renderAll(){
@@ -302,58 +339,62 @@ function renderAll(){
   const fws=sortedFws();
   const totalSamples=DATA.frameworks.reduce((s,f)=>s+f.runs,0);
   const totalOk=DATA.frameworks.reduce((s,f)=>s+f.success,0);
-  const fastest=DATA.frameworks.filter(f=>f.avg_elapsed_s!=null).sort((a,b)=>a.avg_elapsed_s-b.avg_elapsed_s)[0];
-  const cheapest=DATA.frameworks.filter(f=>f.avg_tokens!=null).sort((a,b)=>a.avg_tokens-b.avg_tokens)[0];
-  const lightest=DATA.frameworks.filter(f=>f.avg_overhead_s!=null).sort((a,b)=>a.avg_overhead_s-b.avg_overhead_s)[0];
+  const passed=DATA.frameworks.reduce((s,f)=>s+f.passed,0);
+  const timeouts=DATA.frameworks.reduce((s,f)=>s+f.timeouts,0);
+  const measured=DATA.frameworks.reduce((s,f)=>s+f.timing_samples,0);
+  const overview=DATA.metric_scope==='overview';
+  const measurement=DATA.metric_measurement;
+  const metricHint = [
+    overview ? '跨组统计为当前筛选下成功运行的观测值。选择可比样本组，可查看同条件样本。'
+      : '耗时与用量取评测通过或未设置判分的成功运行。',
+    DATA.mixed_measurement && measurement ? `耗时与用量列采用 ${measurement} 口径。` : '',
+    DATA.metric_excludes_fixture ? '耗时与用量已排除固定响应验证。' : '',
+    '悬停数值可查看有效样本数。'
+  ].filter(Boolean).join(' ');
 
   const kpis=`<div class="kpis">
     <div class="kpi"><div class="v">${DATA.total_runs}</div><div class="l">历史运行次数</div><div class="s">${totalSamples} 条框架样本</div></div>
     <div class="kpi"><div class="v">${totalSamples?Math.round(totalOk/totalSamples*100):0}%</div><div class="l">运行成功率</div><div class="s">${totalOk}/${totalSamples} 成功</div></div>
-    <div class="kpi"><div class="v">${fastest?fastest.avg_elapsed_s+'s':'—'}</div><div class="l">平均最快</div><div class="s">${fastest?esc(fastest.label):''}</div></div>
-    <div class="kpi"><div class="v">${cheapest?Math.round(cheapest.avg_tokens):'—'}</div><div class="l">平均最省 token</div><div class="s">${cheapest?esc(cheapest.label):''}</div></div>
-    <div class="kpi"><div class="v">${lightest?lightest.avg_overhead_s+'s':'—'}</div><div class="l">最少 LLM 外耗时</div><div class="s">${lightest?esc(lightest.label):''}</div></div>
+    <div class="kpi"><div class="v">${passed}</div><div class="l">评测通过</div></div>
+    <div class="kpi"><div class="v">${timeouts}</div><div class="l">执行超时</div></div>
+    <div class="kpi"><div class="v">${measured}</div><div class="l">端到端计时样本</div></div>
   </div>`;
 
   const cols=[
     ['label','框架',false],['runs','样本',true],['success_rate','运行成功率',true],
     ['answer_accuracy','答案正确率',true],['resource_pass_rate','资源达标率',true],
-    ['avg_elapsed_s','平均耗时',true],['min_elapsed_s','最快一次',true],
-    ['avg_tokens','平均token',true],['avg_llm_calls','LLM调用',true],
-    ['avg_gateway_attempts','网关请求',true],['avg_tool_calls','工具执行',true],['avg_overhead_s','LLM 外耗时',true]
+    ['p50_end_to_end_s','端到端 P50',true],['p90_end_to_end_s','端到端 P90',true],
+    ['avg_tokens','平均 Token',true],['avg_llm_calls','模型轮次',true],
+    ['avg_gateway_attempts','网关尝试',true],['avg_tool_calls',measurement==='gateway-v3'?'工具执行':'工具记录',true],['avg_overhead_s','LLM 外耗时',true]
   ];
-  const bests={avg_elapsed_s:bestOf('avg_elapsed_s'),avg_tokens:bestOf('avg_tokens'),avg_overhead_s:bestOf('avg_overhead_s'),success_rate:bestOf('success_rate',false)};
-  const maxElapsed=Math.max(...fws.map(f=>f.avg_elapsed_s||0),0.001);
   const head=cols.map(([k,l])=>`<th onclick="setSort('${k}')">${l}${sortKey===k?` <span class="arr">${sortAsc?'▲':'▼'}</span>`:''}</th>`).join('');
   const rows=fws.map(f=>{
     const rate=f.success_rate==null?'—':Math.round(f.success_rate*100)+'%';
     const rateCls=f.success_rate==null?'':(f.success_rate>=0.9?'good':'bad');
-    const mark=k=>bests[k]!=null&&f[k]===bests[k]&&DATA.frameworks.length>1?'<span class="best">最优</span>':'';
-    const pct=Math.round((f.avg_elapsed_s||0)/maxElapsed*100);
+    const metric = (key, value=fmt(f[key])) => `<td title="${f.metric_samples?.[key]||0} 个有效样本">${value}</td>`;
     return `<tr class="fwrow ${selFw===f.id?'sel':''}" onclick="selectFw('${f.id}')">
       <td><span class="name">${esc(f.label)}</span>${mechanismTags(f.mechanism_tags)}</td>
       <td>${f.runs}</td>
-      <td><span class="rate ${rateCls}">${rate}</span>${mark('success_rate')}</td>
+      <td><span class="rate ${rateCls}">${rate}</span></td>
       <td title="${f.evaluated_answers} 个评测样本">${percent(f.answer_accuracy)}</td>
-      <td title="${f.evaluated_resources} 个有资源证据的评测样本">${percent(f.resource_pass_rate)}</td>
-      <td class="bar-cell"><i style="width:${pct}%"></i><span>${fmt(f.avg_elapsed_s,'s')}</span>${mark('avg_elapsed_s')}</td>
-      <td>${fmt(f.min_elapsed_s,'s')}</td>
-      <td>${f.avg_tokens==null?'—':Math.round(f.avg_tokens)}${mark('avg_tokens')}</td>
-      <td>${fmt(f.avg_llm_calls)}</td>
-      <td>${fmt(f.avg_gateway_attempts)}</td>
-      <td>${fmt(f.avg_tool_calls)}</td>
-      <td>${fmt(f.avg_overhead_s,'s')}${mark('avg_overhead_s')}</td>
+      <td title="${f.evaluated_resources} 个可判定的资源样本">${percent(f.resource_pass_rate)}</td>
+      <td title="${f.timing_samples} 个有端到端计时的样本">${fmt(f.p50_end_to_end_s,'s')}</td>
+      <td title="${f.timing_samples} 个有端到端计时的样本">${fmt(f.p90_end_to_end_s,'s')}</td>
+      ${metric('avg_tokens', f.avg_tokens==null?'—':Math.round(f.avg_tokens))}
+      ${metric('avg_llm_calls')}${metric('avg_gateway_attempts')}${metric('avg_tool_calls')}
+      ${metric('avg_overhead_s',fmt(f.avg_overhead_s,'s'))}
     </tr>`;
   }).join('');
 
   document.getElementById('main').innerHTML = kpis +
     `<div class="card" style="overflow-x:auto"><table><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table>
-     <div class="hint">${DATA.mixed_measurement?'当前包含两种计量口径。请选择一种以查看计量均值。':'LLM 外耗时包含初始化、工具调用和重试等待。'} 点击行查看历史趋势与逐次明细。</div></div>
-    <div class="charts">
+     <div class="hint">${metricHint} 点击行查看逐次明细。</div></div>
+    ${overview?'':`<div class="charts">
       <div class="chart-box"><h3>平均耗时对比（秒）</h3><div class="cv"><canvas id="chTime"></canvas></div></div>
       <div class="chart-box"><h3>平均 token 消耗对比</h3><div class="cv"><canvas id="chTok"></canvas></div></div>
       <div class="chart-box"><h3>成功率对比（%）</h3><div class="cv"><canvas id="chRate"></canvas></div></div>
       <div class="chart-box"><h3>多维雷达（归一化，越靠外越好）</h3><div class="cv"><canvas id="chRadar"></canvas></div></div>
-    </div>
+    </div>`}
     <h2 class="sec">单框架详情</h2>
     <div class="card" id="detailCard"><div class="empty">点击上方表格中的任意框架行</div></div>`;
   drawCharts(fws);
@@ -364,12 +405,13 @@ function destroyCharts(){Object.values(charts).forEach(c=>c.destroy());charts={}
 
 function drawCharts(fws){
   destroyCharts();
+  if (DATA.metric_scope==='overview' || typeof Chart === 'undefined') return;
   const labels=fws.map(f=>f.label);
   const base={responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{y:{beginAtZero:true,grid:{color:'#e3e1da'}},x:{grid:{display:false},ticks:{font:{size:11},maxRotation:60,minRotation:45}}}};
   charts.time=new Chart(document.getElementById('chTime'),{type:'bar',data:{labels,datasets:[
-    {label:'LLM 净耗时',data:fws.map(f=>f.avg_llm_time_s),backgroundColor:'#534ab7',stack:'s'},
+    {label:'LLM 占用时间',data:fws.map(f=>f.avg_llm_active_s),backgroundColor:'#534ab7',stack:'s'},
     {label:'LLM 外耗时',data:fws.map(f=>f.avg_overhead_s),backgroundColor:'#c9c4f0',stack:'s'},
-    {label:'总耗时（无分项）',data:fws.map(f=>f.avg_llm_time_s==null?f.avg_elapsed_s:null),backgroundColor:'#968fc5',stack:'s'}]},
+    {label:'全部成功样本的平均总耗时',data:fws.map(f=>f.breakdown_samples<f.success?f.avg_elapsed_s:null),backgroundColor:'#968fc5',stack:'total'}]},
     options:{...base,plugins:{legend:{display:true,position:'bottom',labels:{font:{size:11},boxWidth:12}}},scales:{...base.scales,x:{...base.scales.x,stacked:true},y:{...base.scales.y,stacked:true}}}});
   charts.tok=new Chart(document.getElementById('chTok'),{type:'bar',data:{labels,datasets:[{data:fws.map(f=>f.avg_tokens),backgroundColor:fws.map((_,i)=>COLORS[i%COLORS.length])}]},options:base});
   charts.rate=new Chart(document.getElementById('chRate'),{type:'bar',data:{labels,datasets:[{data:fws.map(f=>f.success_rate==null?null:Math.round(f.success_rate*100)),backgroundColor:fws.map(f=>f.success_rate>=0.9?'#1D9E75':(f.success_rate>=0.5?'#EF9F27':'#E24B4A'))}]},
@@ -378,7 +420,7 @@ function drawCharts(fws){
   const dims=[['速度','avg_elapsed_s',true],['省token','avg_tokens',true],['成功率','success_rate',false],['低开销','avg_overhead_s',true],['少调用','avg_llm_calls',true]];
   const norm=(f,k,lowerBetter)=>{
     const vals=DATA.frameworks.map(x=>x[k]).filter(v=>v!=null);
-    if(f[k]==null||vals.length<2)return 0.5;
+    if(f[k]==null)return null;
     const mn=Math.min(...vals),mx=Math.max(...vals);
     if(mx===mn)return 1;
     const t=(f[k]-mn)/(mx-mn);
@@ -386,7 +428,7 @@ function drawCharts(fws){
   };
   const top=fws.slice(0,6);
   charts.radar=new Chart(document.getElementById('chRadar'),{type:'radar',data:{labels:dims.map(d=>d[0]),datasets:top.map((f,i)=>({
-    label:f.label,data:dims.map(([_,k,lb])=>+(norm(f,k,lb)*100).toFixed(0)),
+    label:f.label,data:dims.map(([_,k,lb])=>{const value=norm(f,k,lb);return value==null?null:Math.round(value*100);}),
     borderColor:COLORS[i%COLORS.length],backgroundColor:COLORS[i%COLORS.length]+'22',pointRadius:2,borderWidth:1.5}))},
     options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{position:'bottom',labels:{font:{size:10},boxWidth:10}}},
       scales:{r:{min:0,max:100,ticks:{display:false},grid:{color:'#e3e1da'},pointLabels:{font:{size:11}}}}}});
@@ -413,9 +455,10 @@ function renderDetail(){
   </tr>`).join('');
   el.innerHTML=`<div class="detail-head"><div><h3>${esc(f.label)}</h3>${mechanismTags(f.mechanism_tags)}</div>
     <span class="m">${f.runs} 次样本 · 成功 ${f.success} · 平均 ${fmt(f.avg_elapsed_s,'s')} / ${f.avg_tokens==null?'—':Math.round(f.avg_tokens)+' tok'}</span></div>
-    <div class="cv" style="position:relative;height:220px;margin-top:10px"><canvas id="chTrend"></canvas></div>
+    ${DATA.metric_scope==='cohort' && typeof Chart!=='undefined'?'<div class="cv" style="position:relative;height:220px;margin-top:10px"><canvas id="chTrend"></canvas></div>':''}
     <div class="samples"><table><thead><tr><th></th><th style="text-align:left">时间</th><th style="text-align:left">任务</th><th>模型</th><th>耗时</th><th>token</th><th>LLM</th><th>工具</th><th>开销</th><th style="text-align:left">错误</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   if(charts.trend)charts.trend.destroy();
+  if(DATA.metric_scope==='overview' || typeof Chart === 'undefined') return;
   const chrono=[...f.samples];
   charts.trend=new Chart(document.getElementById('chTrend'),{type:'line',data:{
     labels:chrono.map(s=>s.ts.slice(5,16)),
@@ -428,16 +471,31 @@ function renderDetail(){
         x:{grid:{display:false},ticks:{font:{size:10},maxRotation:45}}}}});
 }
 
-document.getElementById('taskFilter').addEventListener('keydown',e=>{if(e.key==='Enter')loadData();});
-for(const id of ['taskSelect','caseFilter','modeFilter','measurementFilter','configFilter']){
+document.getElementById('taskFilter').addEventListener('keydown',e=>{
+  if(e.key!=='Enter') return;
+  document.getElementById('cohortFilter').value='';
+  loadData();
+});
+for(const id of ['taskSelect','caseFilter','modeFilter','measurementFilter','configFilter','cohortFilter']){
   document.getElementById(id).addEventListener('change',()=>{
     if(id==='taskSelect') document.getElementById('configFilter').value='';
+    if(id!=='cohortFilter') document.getElementById('cohortFilter').value='';
     loadData();
   });
 }
 document.getElementById('modelFilter').addEventListener('change',()=>{
   document.getElementById('taskSelect').value='';
   document.getElementById('configFilter').value='';
+  document.getElementById('cohortFilter').value='';
+  loadData();
+});
+document.getElementById('batchFilter').addEventListener('change',event=>{
+  const url = new URL(location.href);
+  if(event.target.value) url.searchParams.set('batch',event.target.value);
+  else url.searchParams.delete('batch');
+  history.replaceState(null,'',url);
+  for(const id of Object.values(namedFilters)) if(id!=='batchFilter') document.getElementById(id).value='';
+  document.getElementById('fwFilter').value='';
   loadData();
 });
 document.getElementById('fwFilter').addEventListener('change',()=>{if(curTab==='trace')loadTraces();});
@@ -447,13 +505,21 @@ async function loadTraces(){
   const fw = document.getElementById('fwFilter').value;
   if(fw) qs.set('fw',fw);
   const el = document.getElementById('traceMain');
+  const request = ++traceRequest;
+  selTrace=null;
+  TRACE_CUR=null;
   el.innerHTML='<div class="card status"><span class="spin"></span>正在加载跨任务 Trace...</div>';
   try{
-    TRACES = await fetch('/api/traces?'+qs.toString()).then(r=>r.json());
+    const rows = await fetch('/api/traces?'+qs.toString()).then(r=>{
+      if(!r.ok) throw new Error(r.status);
+      return r.json();
+    });
+    if(request!==traceRequest) return;
+    TRACES = rows;
   }catch(e){
-    el.innerHTML='<div class="card empty">加载失败：'+esc(e.message)+'</div>';return;
+    if(request===traceRequest) el.innerHTML='<div class="card empty">加载失败：'+esc(e.message)+'</div>';
+    return;
   }
-  selTrace=null;
   renderTraceList();
 }
 
@@ -472,13 +538,15 @@ function renderTraceList(){
     if(typeof x==='string')return tSortAsc?x.localeCompare(y):y.localeCompare(x);
     return tSortAsc?x-y:y-x;
   });
-  const cols=[['ts','时间'],['framework','框架'],['task','任务'],['model','模型'],['elapsed_s','耗时'],['tokens','token'],['llm_calls','LLM'],['tool_calls','工具'],['overhead_s','开销']];
+  const cols=[['ts','时间'],['framework','框架'],['task','任务'],['model','模型'],['elapsed_s','耗时'],['tokens','Token'],['llm_calls','模型轮次'],['tool_calls','工具记录'],['overhead_s','开销']];
   const head=cols.map(([k,l])=>`<th onclick="setTSort('${k}')" style="${k==='task'||k==='ts'?'text-align:left':''}">${l}${tSortKey===k?` <span class="arr">${tSortAsc?'▲':'▼'}</span>`:''}</th>`).join('');
-  const body=rows.map((s,i)=>{
-    const key=s.run_id+'/'+s.framework;
-    const tools=(s.tools_used||[]).length?` title="${esc(s.tools_used.join(','))}"`:'';
-    return `<tr class="trow ${selTrace===key?'sel':''}" onclick="openTrace('${s.run_id}','${s.framework}')">
-      <td style="text-align:left;white-space:nowrap"><span class="${s.ok?'ok-dot':'err-dot'}"></span> ${esc(s.ts.slice(5,16))}</td>
+  const body=rows.map(s=>{
+    const toolInfo = s.trace_state==='disabled'?'Trace 已关闭':s.trace_state==='missing'?'没有采集到 Trace':
+      s.measurement==='gateway-v3' ? `已记录执行 ${s.tool_calls??'—'} 次 · 模型请求 ${s.tool_requests??'—'} 次 · 仅有框架回传 ${s.tool_observations??'—'} 次` : '历史工具记录';
+    const tools = ` title="${esc([toolInfo,...(s.tools_used||[])].join(' · '))}"`;
+    return `<tr class="trow" data-run="${esc(s.run_id)}" data-framework="${esc(s.framework)}">
+      <td style="text-align:left;white-space:nowrap"><button class="trace-toggle" type="button" aria-expanded="false"
+        aria-label="查看 ${esc(s.framework_label || s.framework)} 的轨迹"></button><span class="${s.ok?'ok-dot':'err-dot'}"></span> ${esc(s.ts.slice(5,16))}</td>
       <td style="text-align:left"><span class="name">${esc(s.framework_label || fwLabel(s.framework))}</span>${mechanismTags(s.mechanism_tags)}</td>
       <td class="taskcell" title="${esc(s.task)}">${esc(s.task)}</td>
       <td>${esc(s.model)}</td>
@@ -492,101 +560,116 @@ function renderTraceList(){
   const okN=TRACES.filter(t=>t.ok).length;
   el.innerHTML=`<div class="card" style="overflow-x:auto">
     <div class="detail-head"><h3>跨任务 Trace 样本</h3><span class="m">${TRACES.length} 条（成功 ${okN}）· 与上方过滤条件联动 · 点击任意行展开完整执行轨迹</span></div>
-    <table style="margin-top:8px"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>
-    <div class="hint">每条样本 = 某次历史运行中某个框架的完整执行记录（含每次 LLM 调用与工具执行）。"开销 = 总耗时 − LLM 净耗时"。</div>
-  </div>
-  <div id="traceDetail"></div>`;
+    <table style="margin-top:8px"><thead><tr>${head}</tr></thead><tbody id="traceRows">${body}</tbody></table>
+    <div class="hint">开销为总耗时减去模型请求占用的墙钟时间。历史记录缺少重叠信息时显示为未知。</div>
+  </div>`;
+  const table = document.getElementById('traceRows');
+  table.addEventListener('click', event => {
+    const row = event.target.closest('.trow');
+    if (row) openTrace(row);
+  });
+  if (selTrace) {
+    const row = [...table.querySelectorAll('.trow')].find(item => traceKey(item) === selTrace);
+    if (row) showInlineTrace(row);
+  }
+}
+
+function traceKey(row){return row.dataset.run+'/'+row.dataset.framework;}
+
+function showInlineTrace(row){
+  const previous = document.getElementById('traceDetail');
+  if (previous) previous.closest('tr').remove();
+  const selected = document.querySelector('.trow.sel');
+  if (selected) {
+    selected.classList.remove('sel');
+    const toggle = selected.querySelector('.trace-toggle');
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.removeAttribute('aria-controls');
+  }
+  if (!row) return;
+  row.classList.add('sel');
+  const toggle = row.querySelector('.trace-toggle');
+  toggle.setAttribute('aria-expanded', 'true');
+  toggle.setAttribute('aria-controls', 'traceDetail');
+  row.insertAdjacentHTML('afterend', `<tr class="trace-expanded"><td colspan="${row.cells.length}">
+    <div id="traceDetail"><div class="status" role="status">正在读取完整轨迹…</div></div></td></tr>`);
+  if (TRACE_CUR) renderTraceDetail(TRACE_CUR);
 }
 
 let TRACE_CUR = null;
 let wfSel = null;
 
 function buildWfRows(d){
-  // Build a span tree: run root -> LLM steps; tool executions nest under
-  // the LLM call that requested them (matched by tool name), else root.
   const tr = d.trace||[];
-  const rows = [];
-  const total = d.elapsed_s || Math.max(...tr.map(t=>t.elapsed_s||0), 0.001);
-  rows.push({id:'root', lv:0, kind:'root', name:(fwLabel(d.framework))+' · 本次运行',
-             start:0, dur:total, color:'#534ab7', data:{answer:d.answer, error:d.error, task:d.task}});
-  let cursor = 0;
-  const llmRows = [];
-  const toolRows = [];
-  for(const t of tr){
-    if(t.kind==='tool'){
-      toolRows.push({kind:'tool', t, dur:t.elapsed_s||0});
-    }else{
-      const dur = t.elapsed_s||0;
-      const r = {id:'llm'+t.seq, lv:1, kind:'llm', seq:t.seq,
-        name:`LLM #${t.seq} · ${t.model||d.model||''}`,
-        start:cursor, dur, color:'#185fa5', data:t};
-      cursor += dur;
-      rows.push(r); llmRows.push(r);
+  const calls = new Map();
+  for (const step of tr) {
+    for (const call of step.tool_calls || []) {
+      if (call?.id) calls.set(call.id, calls.has(call.id) ? null : step.seq);
     }
   }
-  // attach tools: prefer the LLM row that explicitly requested the name;
-  // central-loop traces log tools before the final LLM entry with empty
-  // tool_calls, so fall back to the nearest preceding LLM row.
-  for(const tl of toolRows){
-    const name = tl.t.tool;
-    let parent = null;
-    for(let i=llmRows.length-1;i>=0;i--){
-      const req = (llmRows[i].data.tool_calls||[]).filter(Boolean)
-        .map(c=>typeof c==='string'?c:((c.function||{}).name||'')).filter(Boolean);
-      if(req.includes(name)){parent=llmRows[i];break;}
-    }
-    if(!parent && llmRows.length) parent = llmRows[llmRows.length-1];
-    const start = parent? parent.start+parent.dur : cursor;
-    const r = {id:'tool'+rows.length, lv:parent?2:1, kind:'tool',
-      name:`工具 · ${name}`, start, dur:Math.max(tl.dur,0.02),
-      color:'#854f0b', data:tl.t};
-    if(parent){
-      // insert after parent and any tools already attached to it
-      let idx = rows.indexOf(parent)+1;
-      while(idx<rows.length && rows[idx].kind==='tool' && rows[idx].lv===2) idx++;
-      rows.splice(idx,0,r);
-    }else rows.push(r);
-  }
-  return {rows, total:Math.max(cursor, ...rows.map(r=>r.start+r.dur), 0.001)};
+  const rows = tr.map((t, index) => {
+    const tool = t.kind === 'tool';
+    const context = t.kind === 'context';
+    const span = Number.isFinite(t.start_s) && Number.isFinite(t.end_s) && t.end_s >= t.start_s;
+    return {
+      id: 'trace'+index, kind: tool?'tool':context?'context':'llm', span,
+      name:tool?`工具 · ${t.tool}${t.timing_source==='skipped'?' · 已跳过':t.tool_ok===false?' · 失败':''}`:context?'知识库预检索':
+        `网关 #${t.seq ?? index+1} · ${t.framework?.split(':')[1] || t.model || d.model || ''}${traceAttemptStatus(t)?' · '+traceAttemptStatus(t):''}`,
+      start:span?t.start_s:null, end:span?t.end_s:null,
+      dur:traceStepDuration(t), color:tool?'#854f0b':context?'#59667d':'#185fa5',
+      parent:tool?(t.parent_seq ?? calls.get(t.call_id)):null, data:t
+    };
+  });
+  const steps = (Array.isArray(d.steps)?d.steps:[])
+    .filter(s => s?.node && Number.isFinite(s.start_s) && Number.isFinite(s.end_s) && s.end_s >= s.start_s)
+    .sort((a,b)=>a.start_s-b.start_s);
+  rows.unshift(...steps.map((s,index)=>({
+    id:'node'+index, kind:'node', name:`流程节点 · ${s.node}`, span:true, start:s.start_s, end:s.end_s,
+    dur:s.end_s-s.start_s, color:'#0f6e56', data:s
+  })));
+  const timed = rows.some(row=>row.span);
+  const untimed = rows.some(row=>!row.span);
+  rows.unshift({id:'root', kind:'root', name:(d.framework_label || fwLabel(d.framework))+' · 本次运行',
+                span:Number.isFinite(d.elapsed_s), start:0, end:d.elapsed_s, dur:d.elapsed_s, color:'#534ab7',
+                data:{answer:d.answer,error:d.error,task:d.task}});
+  return {rows, total:Math.max(...rows.map(row=>row.end ?? 0),0.001), timed, untimed};
+}
+
+function spanLabel(row){
+  return traceTimeRange(row.start, row.end, row.dur);
 }
 
 function renderWaterfall(d){
-  const {rows, total} = buildWfRows(d);
+  const {rows, total, timed, untimed} = buildWfRows(d);
   const ticks = 5;
-  const axis = Array.from({length:ticks+1},(_,i)=>{
-    const p = i/ticks*100;
-    return `<span style="left:${p}%">${(total*i/ticks).toFixed(1)}s</span>`;
-  }).join('');
-  const grid = Array.from({length:ticks+1},(_,i)=>`<div class="wf-grid" style="left:${i/ticks*100}%"></div>`).join('');
-  const left = rows.map(r=>{
-    const icon = r.kind==='root'?'#534ab7':(r.kind==='llm'?'#185fa5':'#854f0b');
-    return `<div class="wf-row lv${r.lv} ${wfSel===r.id?'sel':''}" id="wfl-${r.id}" onclick="wfSelect('${r.id}')">
-      <span class="ic" style="background:${icon}"></span>
-      <span class="nm" title="${esc(r.name)}">${esc(r.name)}</span>
-      <span class="dur">${r.dur.toFixed(2)}s</span>
+  const axis = Array.from({length:ticks+1},(_,i)=>
+    `<span style="left:${i/ticks*100}%">${traceDuration(total*i/ticks)}</span>`).join('');
+  const lines = rows.map(r=>{
+    const label = esc(r.name+' · '+spanLabel(r));
+    const track = r.span ? `<button type="button" class="wf-bar" id="wfb-${r.id}" aria-label="${label}"
+      style="left:${r.start/total*100}%;width:${(r.end-r.start)/total*100}%;background:${r.color}"
+      onclick="wfSelect('${r.id}')" title="${label}"></button>` :
+      '<span class="wf-unplaced">未记录起止时间</span>';
+    return `<div class="wf-line">
+      <button type="button" class="wf-row" id="wfl-${r.id}" onclick="wfSelect('${r.id}')" title="${label}">
+        <span class="ic" style="background:${r.color}"></span><span class="nm">${esc(r.name)}</span>
+        <span class="dur">${traceDuration(r.dur)}</span>
+      </button>${timed?`<div class="wf-track">${track}</div>`:''}
     </div>`;
   }).join('');
-  const bars = rows.map(r=>{
-    const l = Math.min(99.5, r.start/total*100);
-    const w = Math.max(0.4, r.dur/total*100);
-    const label = r.kind==='root'? `总耗时 ${r.dur.toFixed(2)}s` : (r.dur>=0.15? r.dur.toFixed(2)+'s':'');
-    return `<div class="wf-track"><div class="wf-bar ${wfSel===r.id?'sel':''}" id="wfb-${r.id}"
-      style="left:${l}%;width:${Math.min(w,100-l)}%;background:${r.color}"
-      onclick="wfSelect('${r.id}')" title="${esc(r.name)} · ${r.dur.toFixed(2)}s">${label}</div></div>`;
-  }).join('');
-  return `<div style="font-size:13px;font-weight:500;margin-top:12px">执行时间线（横轴 = 时间，点击条目查看详情）</div>
-  <div class="wf">
-    <div class="wf-left" id="wfLeft">${left}</div>
-    <div class="wf-right" id="wfRight">
-      <div class="wf-axis">${axis}</div>
-      <div style="position:relative">${grid}${bars}</div>
-    </div>
+  return `<div style="font-size:13px;font-weight:500;margin-top:12px">${timed?'执行时间线':'执行步骤'}</div>
+  <div class="wf ${timed?'':'untimed'}">
+    <div class="wf-line wf-head"><span class="wf-heading">步骤与耗时</span>
+      ${timed?`<div class="wf-axis" aria-label="相对本次运行开始的时间">${axis}</div>`:''}</div>
+    ${lines}
   </div>
   <div class="wf-legend">
     <span><i style="background:#534ab7"></i>运行整体</span>
-    <span><i style="background:#185fa5"></i>LLM 调用</span>
-    <span><i style="background:#854f0b"></i>工具执行</span>
-    <span style="margin-left:auto">注：trace 未记录绝对时间戳，LLM 步按顺序排布；工具挂在其请求方之后</span>
+    <span><i style="background:#185fa5"></i>网关尝试</span>
+    <span><i style="background:#854f0b"></i>工具事件</span>
+    ${rows.some(r=>r.kind==='context')?'<span><i style="background:#59667d"></i>知识库预检索</span>':''}
+    ${rows.some(r=>r.kind==='node')?'<span><i style="background:#0f6e56"></i>流程节点</span>':''}
+    ${untimed?'<span>缺少起止时间的步骤无法判断是否并行。</span>':''}
   </div>
   <div class="wf-detail" id="wfDetail"><div class="empty" style="padding:10px">点击左侧条目或右侧横条查看该步骤详情</div></div>`;
 }
@@ -607,64 +690,102 @@ function wfSelect(id){
       ${r.data.answer?`<div style="font-size:12px;font-weight:500;margin-top:8px">最终回答</div><pre>${esc(r.data.answer)}</pre>`:''}`;
   }else if(r.kind==='llm'){
     const t=r.data, tok=t.tokens||{};
-    box.innerHTML = `<div style="font-size:13px;font-weight:500">${esc(r.name)} · ${t.elapsed_s}s · ${tok.total??'?'} tok（入 ${tok.prompt??'?'} / 出 ${tok.completion??'?'}）${t.finish_reason==='length'?' · 被预算截断':''}${t.note?' · '+esc(t.note):''}</div>
+    const requested = (t.tool_calls || []).map(call => call?.function?.name || (typeof call==='string'?call:'')).filter(Boolean);
+    box.innerHTML = `<div style="font-size:13px;font-weight:500">${esc(r.name)} · ${spanLabel(r)} · ${tok.total??'—'} tok（入 ${tok.prompt??'—'} / 出 ${tok.completion??'—'}）${t.finish_reason==='length'?' · 达到输出上限':''}</div>
+      ${t.request_id?`<p class="hint">模型轮次 ID ${esc(t.request_id.slice(0,8))}${t.sdk_stream_requested?' · 框架请求流式，网关整包返回后重组':''}</p>`:''}
+      ${requested.length?`<pre>模型请求的工具 ${esc(requested.join(', '))}</pre>`:''}
       ${t.system?`<pre>system: ${esc(t.system)}</pre>`:''}
       ${t.last_user?`<pre>user: ${esc(t.last_user)}</pre>`:''}
       ${t.response_preview?`<pre>resp: ${esc(t.response_preview)}</pre>`:''}
       ${t.error?`<pre style="color:var(--red)">error: ${esc(t.error)}</pre>`:''}`;
-  }else{
+  }else if(r.kind==='tool'){
     const t=r.data;
-    box.innerHTML = `<div style="font-size:13px;font-weight:500">${esc(r.name)}</div>
+    const source = traceToolSource(t);
+    box.innerHTML = `<div style="font-size:13px;font-weight:500">${esc(r.name)} · ${spanLabel(r)}
+      ${source?' · '+source:''} · ${traceToolStatus(t)}${r.parent!=null?' · 请求来源 #'+esc(r.parent):''}</div>
+      ${t.call_id?`<p class="hint">调用 ID <code>${esc(t.call_id)}</code></p>`:''}
+      ${t.execution_id?`<p class="hint">执行 ID <code>${esc(t.execution_id)}</code></p>`:''}
       <pre>arguments: ${esc(t.arguments||'')}</pre>
-      <pre>result: ${esc(t.result||'')}</pre>`;
+      <pre>result: ${esc(t.result||'')}</pre>
+      ${traceDocumentLines(t).map(source=>`<pre>命中文档 ${esc(source)}</pre>`).join('')}`;
+  }else if(r.kind==='context'){
+    box.innerHTML = `<div style="font-size:13px;font-weight:500">知识库预检索 · ${spanLabel(r)} · ${r.data.context_found?'已找到参考片段':'无可用片段'}</div>
+      <pre>涉及知识库 ${esc((r.data.knowledge_bases||[]).join(', '))}</pre>
+      ${traceDocumentLines(r.data).map(source=>`<pre>命中文档 ${esc(source)}</pre>`).join('')}`;
+  }else{
+    box.innerHTML = `<div style="font-size:13px;font-weight:500">${esc(r.name)} · ${spanLabel(r)} · 工作流实测</div>`;
   }
 }
 
-async function openTrace(runId,fw){
-  selTrace=runId+'/'+fw;
-  renderTraceList();
-  const box=document.getElementById('traceDetail');
-  box.innerHTML='<div class="card status"><span class="spin"></span>正在读取完整轨迹...</div>';
-  let d;
-  try{
-    d=await fetch(`/api/trace/${runId}/${fw}`).then(r=>{if(!r.ok)throw new Error(r.status);return r.json();});
-  }catch(e){
-    box.innerHTML='<div class="card empty">轨迹读取失败：'+esc(e.message)+'</div>';return;
+async function openTrace(row){
+  const key = traceKey(row);
+  const request = ++traceRequest;
+  TRACE_CUR=null;
+  wfSel=null;
+  if(selTrace===key){
+    selTrace=null;
+    showInlineTrace(null);
+    return;
   }
+  selTrace=key;
+  showInlineTrace(row);
+  const {run:runId,framework:fw}=row.dataset;
+  try{
+    const d=await fetch(`/api/trace/${encodeURIComponent(runId)}/${encodeURIComponent(fw)}`)
+      .then(r=>{if(!r.ok)throw new Error(r.status);return r.json();});
+    if(request!==traceRequest) return;
+    TRACE_CUR=d;
+    renderTraceDetail(d);
+  }catch(e){
+    const box = document.getElementById('traceDetail');
+    if(request===traceRequest && box) box.innerHTML='<div class="empty" role="status">轨迹读取失败：'+esc(e.message)+'</div>';
+  }
+}
+
+function renderTraceDetail(d){
+  const box=document.getElementById('traceDetail');
+  if(!box)return;
+  const {run_id:runId,framework:fw}=d;
   const tr=d.trace||[];
   const sum=d.trace_summary||{};
-  TRACE_CUR=d; wfSel=null;
+  const metrics=traceSummaryParts(sum);
+  const orchestrations=(d.steps||[]).filter(step=>step.type);
   const mw=d.middlewares||{};
   const cap=d.capabilities||{};
   const mwTags=[mw.tracing?'Trace':'',mw.prompt_prefix?'提示词注入':'',mw.max_tokens?('预算'+mw.max_tokens):'',mw.memory?('记忆:'+(mw.memory.scope||mw.memory)):'',mw.context_window?('窗口'+(mw.context_window.keep||mw.context_window)):''].filter(Boolean);
   const capTags=[(cap.tools||[]).length?('工具:'+cap.tools.join(',')):'', (cap.skills||[]).length?('Skill:'+cap.skills.join(',')):'', (cap.knowledge||[]).length?('知识库:'+cap.knowledge.join(',')):''].filter(Boolean);
-  const overhead=(d.elapsed_s!=null&&sum.llm_time_s!=null)?Math.max(0,d.elapsed_s-sum.llm_time_s).toFixed(2):null;
-  box.innerHTML=`<div class="card">
+  box.innerHTML=`<article>
     <div class="detail-head"><div><h3>${esc(d.framework_label || fwLabel(fw))} · 完整轨迹</h3>${mechanismTags(d.mechanism_tags)}</div>
       <span class="m">${esc(d.ts)} · 运行 ${esc(runId)}</span></div>
     <div style="font-size:13px;margin-top:6px"><b>任务：</b>${esc(d.task)}</div>
     <div class="tmeta">
       <span class="badge">${esc(d.model)}</span>
-      <span class="badge k">${fmt(d.elapsed_s,'s')} 总耗时</span>
-      <span class="badge k">${d.tokens==null?'—':d.tokens+' tok'}</span>
-      <span class="badge k">${sum.llm_calls??'—'} 次 LLM · LLM 净耗时 ${fmt(sum.llm_time_s,'s')}</span>
-      ${sum.gateway_attempts!=null?`<span class="badge k">${sum.gateway_attempts} 次网关请求</span>`:''}
-      ${overhead!=null?`<span class="badge k">LLM 外耗时 ${overhead}s</span>`:''}
-      <span class="badge">${({native:'原生挂载',egress:'出口注入',none:'无挂载'})[d.resource_mode]}</span>
-      ${d.evaluation?`<span class="badge">答案 ${d.evaluation.answer_correct?'达标':'未达标'} · 资源 ${d.evaluation.resources_verified==null?'待验证':d.evaluation.resources_verified?'达标':'未达标'}</span>`:''}
-      ${sum.tool_calls?`<span class="badge k">${sum.tool_calls} 次工具执行</span>`:''}
+      <span class="badge k">端到端 ${traceDuration(d.end_to_end_s)}</span>
+      <span class="badge k">运行器 ${traceDuration(d.elapsed_s)}</span>
+      <span class="badge k">${d.tokens==null?'Token 未知':d.tokens+' tok'}</span>
+      ${sum.llm_time_s!=null?`<span class="badge k">请求累计 ${traceDuration(sum.llm_time_s)}</span>`:''}
+      ${d.llm_active_s!=null?`<span class="badge k">LLM 占用 ${traceDuration(d.llm_active_s)}</span>`:''}
+      ${d.overhead_s!=null?`<span class="badge k">LLM 外耗时 ${traceDuration(d.overhead_s)}</span>`:''}
+      <span class="badge">${traceExecutionLabel(d.execution)} · ${traceResourceLabel(d.resource_mode)}</span>
+      ${d.evaluation?`<span class="badge">答案 ${d.evaluation.answer_correct==null?'未评分':d.evaluation.answer_correct?'达标':'未达标'} · 资源 ${traceEvidenceLabel(d.evaluation)}</span>`:''}
       ${d.error?'<span class="badge err">失败</span>':''}
       ${mwTags.map(t=>`<span class="badge mw">${esc(t)}</span>`).join('')}
       ${capTags.map(t=>`<span class="badge mw">${esc(t)}</span>`).join('')}
     </div>
+    ${metrics.length?`<div class="tmeta">${metrics.map(metric=>`<span class="badge k">${esc(metric)}</span>`).join('')}</div>`:''}
+    ${d.manifest?`<details style="margin-top:10px"><summary>运行清单与实际执行方式</summary>
+      <pre class="answerbox">${esc(JSON.stringify({manifest:d.manifest, execution:d.execution, experiment:d.experiment},null,2))}</pre>
+    </details>`:''}
     ${d.error?`<div style="color:var(--red);font-size:12px;white-space:pre-wrap">${esc(d.error)}</div>`:''}
-    ${tr.length? renderWaterfall(d) : '<div class="empty">该样本没有记录 trace（早期运行或未启用 Trace 中间件）</div>'}
+    ${sum.trace_state!=='disabled' && (tr.length || d.steps?.some(step=>step.node))?renderWaterfall(d):''}
+    ${sum.trace_state!=='disabled' && orchestrations.length?`<details style="margin-top:10px"><summary>编排事件 · ${orchestrations.length} 条</summary><ol style="margin:5px 0 0 25px">${orchestrations.map(event=>`<li>${esc(event.type)}${event.next_speaker?' · 下一角色 '+esc(event.next_speaker):''}${event.satisfied!=null?' · '+(event.satisfied?'已满足':'未满足'):''}</li>`).join('')}</ol></details>`:''}
     ${d.answer?`<details style="margin-top:10px"><summary style="cursor:pointer;font-size:13px;color:var(--purple);font-weight:500">最终回答全文</summary><div class="answerbox">${esc(d.answer)}</div></details>`:''}
-  </div>`;
-  if(tr.length) wfSelect('root');
-  box.scrollIntoView({behavior:'smooth',block:'start'});
+  </article>`;
+  if(document.getElementById('wfDetail')) wfSelect(wfSel || 'root');
 }
 
+const initialBatch=new URLSearchParams(location.search).get('batch');
+if(initialBatch) document.getElementById('batchFilter').add(new Option(initialBatch,initialBatch,false,true));
 loadData();
 </script>
 </body>

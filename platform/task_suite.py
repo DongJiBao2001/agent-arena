@@ -34,6 +34,7 @@ invoice_no（未知用 JSON null）。""",
 YYYY-MM-DD）、carry_remaining（用掉 2.5 天后的结转余额）、current_remaining（之后的本年余额）、
 source（制度标题）。""",
         "capabilities": {"native_mount": True, "knowledge": ["company-facts"]},
+        "policy_document": "年假制度",
         "expected": {"annual_days": 10, "carry_expires": "2026-03-31", "carry_remaining": 1.5,
                      "current_remaining": 10, "source": "年假制度"},
     },
@@ -47,6 +48,7 @@ source（制度标题）。""",
 输出 stock_m（原始米数）、segment_b_m（订单 B 单段米数）、reserve_m（保留米数）、
 available_m（分配后可用米数）、shortage_m（新订单缺口，足够时为 0）。""",
         "capabilities": {"native_mount": True, "tools": ["unit_convert", "calculator"]},
+        "chain_inputs": (3.75, 0.19),
         "expected": {"stock_m": 3750, "segment_b_m": 190, "reserve_m": 225,
                      "available_m": 255, "shortage_m": 65},
     },
@@ -59,6 +61,52 @@ available_m（分配后可用米数）、shortage_m（新订单缺口，足够�
     },
 }
 
+CASES["intake-b"] = {
+    **CASES["intake"], "id": "purchase-intake-v2",
+    "task": CASES["intake"]["task"].replace("PO-7429", "PO-3182").replace("罗颖", "林佳")
+    .replace("9 台，每台 4350", "7 台，每台 4190").replace("12月3日", "12月8日"),
+    "expected": {**CASES["intake"]["expected"], "order_id": "PO-3182", "requester": "林佳", "quantity": 7,
+                 "unit_price_yuan": 4190, "delivery_date": "2026-12-08"},
+}
+CASES["leave-b"] = {
+    **CASES["leave"], "id": "leave-policy-v2",
+    "task": CASES["leave"]["task"].replace("2022-02-01", "2019-02-01").replace("4 天", "5 天")
+    .replace("2.5 天", "3 天"),
+    "expected": {**CASES["leave"]["expected"], "annual_days": 15, "carry_remaining": 2, "current_remaining": 15},
+}
+CASES["chain-b"] = {
+    **CASES["chain"], "id": "unit-tool-chain-v2",
+    "task": CASES["chain"]["task"].replace("3.75 km", "4.25 km").replace("0.19 km", "0.24 km")
+    .replace("320 m", "600 m"),
+    "chain_inputs": (4.25, 0.24),
+    "expected": {"stock_m": 4250, "segment_b_m": 240, "reserve_m": 255, "available_m": 475, "shortage_m": 125},
+}
+
+
+def replan_case(identifier, first_capacity, backup_capacity, demand, late_demand):
+    return {
+        "id": identifier, "label": "多步计划与变更重算", "system_prompt": JSON_PROMPT,
+        "task": (
+            f"上午安排仓库调运。主车可送 {first_capacity} 箱，第一批需求 {demand} 箱。"
+            "先用 calculator 计算主车装货后的余量，保留结果。"
+            f"等 calculator 返回后，发起下一轮工具请求，调用 dispatch_update 查询任务 {identifier} 的最新调度。"
+            "把刚才计算工具实际返回的主车空位填入 initial_free。"
+            "等调度更新返回后，按新约束选择承运车辆，再调用 calculator 计算车辆空位。"
+            "输出 JSON：initial_free（最初主车空位）、backup_free（更新后的备车空位）、"
+            'revised_vehicle（值为 "backup"）、total_delivered（合计送达箱数）。'
+        ),
+        "capabilities": {"native_mount": True, "tools": ["calculator", "dispatch_update"]},
+        "expected": {"initial_free": first_capacity - demand, "backup_free": backup_capacity - late_demand,
+                     "revised_vehicle": "backup", "total_delivered": demand + late_demand},
+        "planning_evidence": {"initial_inputs": (first_capacity, demand), "initial_result": first_capacity - demand,
+                              "revised_inputs": (backup_capacity, late_demand),
+                              "revised_result": backup_capacity - late_demand, "ticket": identifier},
+    }
+
+
+CASES["replan"] = replan_case("dispatch-replan-v1", 90, 58, 72, 41)
+CASES["replan-b"] = replan_case("dispatch-replan-v2", 126, 70, 99, 52)
+PAIRED_CASES = ("intake", "intake-b", "leave", "leave-b", "chain", "chain-b", "replan", "replan-b")
 CASES_BY_TASK = {case["task"]: case for case in CASES.values()}
 
 

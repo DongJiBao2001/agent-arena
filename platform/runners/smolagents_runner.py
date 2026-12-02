@@ -2,11 +2,14 @@
 # Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
 
 """smolagents runner: ToolCallingAgent with no tools (fair comparison)."""
+import json
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import run_and_emit, sync_client_kwargs, mcp_url  # noqa: E402
+from trace_timing import argument_key, argument_payload, tool_parent  # noqa: E402
 
 
 def _clean_answer(raw):
@@ -14,7 +17,6 @@ def _clean_answer(raw):
 
     Try strict parse first, then salvage the 'answer' field heuristically.
     """
-    import json
     import re
 
     if not isinstance(raw, str):
@@ -39,6 +41,7 @@ def _clean_answer(raw):
 
 def main(cfg, trace):
     from smolagents import OpenAIServerModel, ToolCallingAgent
+    from smolagents.agents import ToolOutput
 
     model = OpenAIServerModel(
         model_id=cfg["model"],
@@ -66,6 +69,18 @@ def main(cfg, trace):
             wanted.add("search_knowledge")
         tools = [t for t in mcp_client.get_tools()
                  if not wanted or t.name in wanted]
+        from capabilities import refresh_registry
+
+        registry = refresh_registry()
+        for tool in tools:
+            schema = registry.get(tool.name, {}).get("parameters", {})
+            if "properties" not in schema:
+                continue
+            # MCP optional properties must stay optional in SmolAgents.
+            # Its adapter represents omitted inputs with the nullable flag.
+            required = set(schema.get("required", []))
+            for name in set(tool.inputs) - required:
+                tool.inputs[name] = {**tool.inputs[name], "nullable": True}
         if cap.get("skills"):
             sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
             from capabilities import skills_prompt
@@ -74,14 +89,40 @@ def main(cfg, trace):
             if sp:
                 instructions = instructions + "\n\n" + sp
     try:
-        agent = ToolCallingAgent(
+        framework = cfg.get("framework") or "smolagents"
+        traced_names = {tool.name for tool in tools} | {"final_answer"}
+
+        class TracedToolCallingAgent(ToolCallingAgent):
+            def process_tool_calls(self, chat_message, memory_step):
+                for event in super().process_tool_calls(chat_message, memory_step):
+                    if isinstance(event, ToolOutput) and event.tool_call.name in traced_names:
+                        observed_at = time.perf_counter()
+                        call = event.tool_call
+                        arguments = argument_payload(call.arguments)
+                        trace.append({"kind": "tool", "framework": framework, "tool": call.name, "call_id": call.id,
+                                      "parent_seq": tool_parent(trace, framework, call.name, call.id), "native": True,
+                                      "arguments": json.dumps(arguments, ensure_ascii=False)[:200],
+                                      "result": event.observation[:400], "elapsed_s": None,
+                                      "timing_source": "protocol" if event.is_final_answer else "observed",
+                                      "tool_ok": True if event.is_final_answer else None,
+                                      "_argument_key": argument_key(arguments), "_observed_at": observed_at,
+                                      "_arguments_with_defaults_omitted": arguments})
+                    yield event
+
+        agent_type = TracedToolCallingAgent if (cfg.get("middlewares") or {}).get("tracing", True) else ToolCallingAgent
+        agent = agent_type(
             tools=tools,
             model=model,
             instructions=instructions,
             max_steps=6 if tools else 3,
             verbosity_level=0,
         )
-        answer = _clean_answer(agent.run(cfg["task"], reset=True))
+        raw_answer = agent.run(cfg["task"], reset=True)
+        if isinstance(raw_answer, list) and len(raw_answer) == 1 and isinstance(raw_answer[0], dict):
+            final_text = raw_answer[0].get("text", "")
+            if isinstance(final_text, str) and final_text.startswith("Error in generating final LLM output:"):
+                raise RuntimeError(final_text)
+        answer = _clean_answer(raw_answer)
     finally:
         if mcp_client is not None:
             try:

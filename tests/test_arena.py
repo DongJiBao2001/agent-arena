@@ -19,6 +19,7 @@ import capabilities
 import datasets
 import knowledge_access
 import model_profiles
+import trace_timing
 from evaluation import REIMBURSEMENT_TASK, evaluate
 from middleware import (
     ContextWindowMiddleware,
@@ -27,8 +28,10 @@ from middleware import (
     _record_native_tools,
     build_chain,
     httpx,
+    sse_response,
     summarize_trace,
 )
+from runners import dsh_runner
 
 
 class ArenaTests(unittest.TestCase):
@@ -166,11 +169,15 @@ class ArenaTests(unittest.TestCase):
     def test_dataset_requires_actual_knowledge_source_in_both_resource_modes(self):
         source = "设备知识库 / 设备借用制度"
         case = {"id": "source", "expected": {"exact": "4", "knowledge_sources": [source]}}
+        documents = [{"kb_id": "equipment", "kb_name": "设备知识库", "doc": "设备借用制度",
+                      "document_version": "fixture"}]
         native = {"answer": "4", "trace": [
-            {"kind": "tool", "tool": "mcp__arena__search_knowledge", "result": f"[{source}]\n可借用 4 天"},
+            {"kind": "tool", "tool": "mcp__arena__search_knowledge", "execution_id": "one", "tool_ok": True,
+             "timing_source": "mcp", "knowledge_sources": documents},
         ]}
         egress = {"answer": "4", "trace": [
-            {"system_all": [f"# 参考知识（来自共享知识库）\n## [{source}]\n可借用 4 天"]},
+            {"kind": "model"}, {"kind": "context", "name": "knowledge_prefetch", "context_found": True,
+                                "timing_source": "prefetch", "knowledge_sources": documents},
         ]}
         self.assertTrue(datasets.grade("demo", case, native, "native")["passed"])
         self.assertTrue(datasets.grade("demo", case, egress, "egress")["passed"])
@@ -180,7 +187,8 @@ class ArenaTests(unittest.TestCase):
     def test_uploaded_dataset_passes_one_config_to_multiple_frameworks(self):
         case = {"id": "purchase", "task": "给出采购编号",
                 "expected": {"json": {"number": 12}, "tools": ["calculator"]}}
-        trace = [{"kind": "tool", "tool": "mcp__arena__calculator", "result": "12"}]
+        trace = [{"kind": "tool", "tool": "mcp__arena__calculator", "result": "12",
+                  "execution_id": "actual", "tool_ok": True, "timing_source": "central"}]
         summary = {"measurement": "gateway-v2", "total_tokens": 11, "llm_calls": 2, "tool_calls": 1}
 
         async def run(framework, payload, **kwargs):
@@ -287,6 +295,95 @@ class ArenaTests(unittest.TestCase):
         self.assertEqual([(entry["framework"], entry["result"]) for entry in trace if entry.get("kind") == "tool"],
                          [("calc", "1440"), ("policy", "500元")])
 
+    def test_observed_tools_require_matching_results_and_are_not_timed(self):
+        trace = [{"seq": 1, "framework": "fixture", "tool_calls": [
+            {"id": "a", "function": {"name": "one"}},
+            {"id": "b", "function": {"name": "two"}},
+        ]}]
+        _record_native_tools(trace, [{"role": "user", "content": "not a tool result"}], "fixture")
+        self.assertEqual(len(trace), 1)
+        for tool_id in ("b", "a", "a"):
+            _record_native_tools(trace, [{"role": "tool", "tool_call_id": tool_id, "content": tool_id}], "fixture")
+        self.assertEqual([step["call_id"] for step in trace[1:]], ["b", "a"])
+        self.assertTrue(all(step["elapsed_s"] is None for step in trace[1:]))
+
+    def test_mcp_trace_keeps_real_parallel_offsets_without_double_counting(self):
+        def call(call_id, seconds):
+            return {"id": call_id, "function": {"name": "pause", "arguments": json.dumps({"seconds":seconds})}}
+
+        trace = [{"seq": 1, "framework": "fixture", "tool_calls": [call("a", 1), call("b", 2)],
+                  **trace_timing.timing(100, 101, "gateway")}]
+        _record_native_tools(trace, [
+            {"role": "tool", "tool_call_id": "b", "content": "second"},
+            {"role": "tool", "tool_call_id": "a", "content": "first"},
+        ], "fixture")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(trace_timing, "CAPTURE_DIR", Path(tmp)):
+            with trace_timing.capture_native({"capabilities":{"native_mount":True}}) as (cfg, capture):
+                capture_id = cfg["trace_capture"]
+                trace_timing.record_mcp(capture_id, "pause", {"seconds":1}, "first", 101.2, 102.2)
+                trace_timing.record_mcp(capture_id, "pause", {"seconds":2}, "second", 101.4, 101.75)
+                final = trace_timing.finish_trace(trace, 100, capture)
+            self.assertFalse(capture.exists())
+        self.assertEqual([(s["result"], s["start_s"], s["end_s"]) for s in final[1:]],
+                         [("first", 1.2, 2.2), ("second", 1.4, 1.75)])
+        self.assertEqual(summarize_trace(final)["tool_calls"], 2)
+        self.assertEqual([s["parent_seq"] for s in final[1:]], [1, 1])
+
+    def test_mcp_tool_links_framework_result_when_mcp_provides_defaults(self):
+        requested = {"query": "policy"}
+        trace = [{"seq": 1, "framework": "smolagents", "tool_calls": [
+                  {"id": "search", "function": {"name": "search_knowledge", "arguments": requested}}],
+                  **trace_timing.timing(100, 101, "gateway")}]
+        trace.append({"kind": "tool", "tool": "search_knowledge", "call_id": "search", "parent_seq": 1,
+                      "timing_source": "observed", "_observed_at": 103,
+                      "_argument_key": trace_timing.argument_key(requested), "_arguments_with_defaults_omitted": requested})
+        with tempfile.TemporaryDirectory() as tmp, patch.object(trace_timing, "CAPTURE_DIR", Path(tmp)):
+            with trace_timing.capture_native({"capabilities":{"native_mount":True}}) as (cfg, capture):
+                trace_timing.record_mcp(cfg["trace_capture"], "search_knowledge", {"query":"policy", "kb":""},
+                                        "500", 101.2, 102.1)
+                final = trace_timing.finish_trace(trace, 100, capture)
+        self.assertEqual([(entry["tool"], entry["call_id"], entry["parent_seq"], entry["timing_source"])
+                          for entry in final[1:]], [("search_knowledge", "search", 1, "mcp")])
+        self.assertNotIn("_arguments", final[1])
+
+    def test_mcp_scope_rejection_does_not_count_as_execution(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(trace_timing, "CAPTURE_DIR", Path(tmp)):
+            with trace_timing.capture_native({"capabilities": {"native_mount": True}}) as (cfg, capture):
+                trace_timing.record_mcp(cfg["trace_capture"], "load_skill", {"name": "data-analyst"},
+                                        "error: skill not selected", 10.1, 10.2, skip_reason="outside_scope")
+                summary = summarize_trace(trace_timing.finish_trace([], 10, capture))
+                self.assertEqual((summary["tool_calls"], summary["verified_tool_calls"], summary["tool_skipped"]),
+                                 (0, 0, 1))
+
+    def test_dsh_sdk_uses_linked_session_timestamps(self):
+        session = [
+            {"type":"tool/call", "seq":8, "time":1100, "data":{"callId":"skill-call"}},
+            {"type":"tool/result", "surfaceOp":"append", "time":1132, "sourceEventSeqs":[8],
+             "data":{"message":{"toolCallId":"skill-call"}}},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "sessions").mkdir()
+            (home / "sessions" / "test.jsonl").write_text("\n".join(map(json.dumps, session)), encoding="utf8")
+            _, spans = dsh_runner._read_session_metrics(home)
+        trace = [{"seq":1, "framework":"dsh", "tool_calls":[{"id":"skill-call", "function":{"name":"skill"}}],
+                  **trace_timing.timing(100, 100.09, "gateway")}]
+        events = [{"type":"tool_call","callId":"skill-call","tool":"skill","input":{"name":"test"}},
+                  {"type":"tool_result","callId":"skill-call","status":"completed","result":"content"}]
+        sdk = dsh_runner._events_to_trace(events, trace, "dsh", spans, (1000, 100), 101)
+        actual = trace_timing.finish_trace(sdk, 100)[1]
+        self.assertEqual((actual["timing_basis"], actual["parent_seq"], actual["start_s"], actual["end_s"]),
+                         ("dsh-session", 1, .1, .132))
+
+    def test_llm_occupied_time_counts_overlapping_requests_once(self):
+        trace = [{"start_s": 0, "end_s": 2, "elapsed_s": 2}, {"start_s": 1, "end_s": 3, "elapsed_s": 2}]
+        summary = summarize_trace(trace)
+        self.assertEqual(summary["llm_time_s"], 4)
+        self.assertEqual(summary["llm_active_s"], 3)
+        record = {"id": "r", "ts": "", "task": "fixture", "model": "fixture"}
+        result = {"answer": "fixture", "elapsed_s": 5, "framework": "baseline", "trace_summary": summary, "trace": trace}
+        self.assertEqual(server._sample(record, result)["overhead_s"], 2)
+
     def test_tool_rounds_and_retries_are_counted_for_both_transports(self):
         capabilities = {"tools": ["calculator"]}
         for sync in (False, True):
@@ -302,13 +399,16 @@ class ArenaTests(unittest.TestCase):
                     if len(payloads) == 2:
                         message["content"] = None
                         message["tool_calls"] = [{
+                            "id": "unknown", "type": "function",
+                            "function": {"name": "missing_tool", "arguments": "{}"},
+                        }, {
                             "id": "calc", "type": "function",
                             "function": {"name": "calculator", "arguments": '{"expression":"3*480"}'},
                         }]
                     return httpx.Response(200, json={
                         "model": "fixture",
                         "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
-                        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 5},
                     })
 
                 args = (build_chain({}, capabilities), trace, "baseline")
@@ -336,6 +436,98 @@ class ArenaTests(unittest.TestCase):
                 self.assertEqual(summary["gateway_attempts"], 3)
                 self.assertEqual(summary["total_tokens"], 30)
                 self.assertEqual(summary["tool_calls"], 1)
+                self.assertEqual(summary["tool_requests"], 2)
+                self.assertEqual(summary["tool_skipped"], 1)
+                self.assertEqual(summary["tool_observations"], 0)
+                self.assertEqual(summary["gateway_failures"], 1)
+                self.assertEqual(summary["gateway_retries"], 1)
+                self.assertEqual(trace[0]["request_id"], trace[1]["request_id"])
+                self.assertNotEqual(trace[1]["request_id"], trace[-1]["request_id"])
+                self.assertEqual(trace[2]["parent_seq"], trace[1]["seq"])
+                self.assertEqual(trace[2]["skip_reason"], "not_exposed")
+                self.assertTrue(all(entry["sdk_stream_requested"] for entry in (trace[0], trace[1], trace[-1])))
+
+    def test_disabled_trace_keeps_tool_execution_without_recording_it(self):
+        messages = []
+
+        def gateway(request):
+            messages.append(json.loads(request.content)["messages"])
+            if len(messages) == 1:
+                message = {"role": "assistant", "tool_calls": [{"id": "calc", "type": "function", "function": {
+                    "name": "calculator", "arguments": '{"expression":"7*6"}',
+                }}]}
+            else:
+                message = {"role": "assistant", "content": "42"}
+            return httpx.Response(200, json={"choices": [{"message": message}]})
+
+        trace = []
+        chain = build_chain({"tracing": False}, {"tools": ["calculator"]})
+        transport = SyncTracedTransport(chain, trace, "baseline", inner=httpx.MockTransport(gateway), tool_loop=True)
+        with httpx.Client(transport=transport) as client:
+            client.post("http://fixture/v1/chat/completions", json={"messages": [{"role": "user", "content": "7*6"}]})
+        self.assertEqual(messages[1][-1]["content"], "42")
+        self.assertEqual(trace, [])
+        self.assertIsNone(summarize_trace(trace, enabled=False)["tool_calls"])
+
+    def test_sse_replays_each_parallel_tool_in_its_own_event(self):
+        calls = [{"id": key, "type": "function", "function": {"name": name, "arguments": "{}"}}
+                 for key, name in (("one", "calculator"), ("two", "search_knowledge"))]
+        usage = {"prompt_tokens": 30, "completion_tokens": 12, "total_tokens": 42}
+        stream = sse_response(httpx.Response(200, json={"choices": [
+            {"message": {"role": "assistant", "tool_calls": calls}, "finish_reason": "tool_calls"}], "usage": usage}))
+        events = [json.loads(line[6:]) for line in stream.decode().splitlines()
+                  if line.startswith("data: {")]
+        deltas = [event["choices"][0]["delta"]["tool_calls"][0] for event in events
+                  if event["choices"][0]["delta"].get("tool_calls")]
+        self.assertEqual(deltas, [call | {"index": index} for index, call in enumerate(calls)])
+        self.assertEqual(events[-1]["choices"][0]["finish_reason"], "tool_calls")
+        self.assertEqual(events[-1]["usage"], usage)
+
+    def test_history_and_dashboard_use_the_same_trace_counts(self):
+        steps = [
+            {"kind": "model", "seq": 1, "gateway_attempt": 1, "tokens": {"total": 6}, "status": 200,
+             "tool_calls": [{"id": "a"}, {"id": "b"}], "start_s": 0, "end_s": 1, "elapsed_s": 1},
+            {"kind": "tool", "seq": 2, "tool": "measured", "timing_source": "mcp", "tool_ok": False},
+            {"kind": "tool", "seq": 3, "tool": "observed", "timing_source": "observed"},
+            {"kind": "context", "seq": 4, "timing_source": "prefetch"},
+            {"kind": "model", "seq": 5, "gateway_attempt": 1, "status": 200,
+             "start_s": 2, "end_s": 3, "elapsed_s": 1},
+        ]
+        record = {"id": "trace-audit", "ts": "2026-01-01 01:00:00", "model": "demo", "task": "fixture",
+                  "measurement": trace_timing.MEASUREMENT, "results": [{"framework": "baseline",
+                  "answer": "fixture", "elapsed_s": 4, "tokens": 900, "trace": steps}]}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(server, "RESULTS", Path(tmp)), TestClient(server.app) as client:
+            (Path(tmp) / "trace-audit.json").write_text(json.dumps(record), encoding="utf-8")
+            history = client.get("/api/history/trace-audit").json()["results"][0]
+            detail = client.get("/api/trace/trace-audit/baseline").json()
+            flat = client.get("/api/traces").json()[0]
+            self.assertEqual(history["trace_summary"], detail["trace_summary"])
+            self.assertEqual([history["tokens"], detail["tokens"], flat["tokens"]], [None, None, None])
+            summary = detail["trace_summary"]
+            self.assertEqual([summary[key] for key in ("tool_requests", "tool_calls", "tool_failures",
+                             "tool_observations", "knowledge_lookups", "usage_reported", "usage_expected")],
+                             [2, 1, 1, 1, 1, 1, 2])
+            self.assertEqual((flat["llm_calls"], flat["tool_calls"], flat["overhead_s"]), (2, 1, 2))
+            record["middlewares"] = {"tracing": False}
+            (Path(tmp) / "trace-audit.json").write_text(json.dumps(record), encoding="utf-8")
+            disabled = client.get("/api/trace/trace-audit/baseline").json()
+            self.assertEqual(disabled["trace_summary"]["trace_state"], "disabled")
+            self.assertEqual(disabled["trace"], [])
+            self.assertIsNone(disabled["trace_summary"]["tool_calls"])
+
+    def test_old_tool_placeholder_does_not_display_task_as_tool_result(self):
+        task = "Use the calculator for 7*6."
+        trace = [{"seq": 1, "kind": "tool", "tool": "calculator", "native": True, "elapsed_s": 0, "result": task}]
+        record = {"id": "legacy-tool", "ts": "2026-01-01", "task": task, "model": "demo", "results": [
+                  {"framework": "baseline", "answer": "42", "trace": trace}]}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(server, "RESULTS", Path(tmp)), TestClient(server.app) as client:
+            path = Path(tmp) / "legacy-tool.json"
+            path.write_text(json.dumps(record), encoding="utf-8")
+            response = client.get("/api/trace/legacy-tool/baseline").json()
+            self.assertTrue(response["trace"][0]["legacy_task_echo"])
+            self.assertIsNone(response["trace"][0]["result"])
+            self.assertEqual(response["trace_summary"]["legacy_suspect_results"], 1)
+            self.assertEqual(json.loads(path.read_text())["results"][0]["trace"][0]["result"], task)
 
     def test_context_cut_keeps_a_complete_tool_group(self):
         messages = [
@@ -351,7 +543,8 @@ class ArenaTests(unittest.TestCase):
 
     def test_batch_keeps_results_and_persists_configuration(self):
         answer = {"framework": "baseline", "answer": "每晚500元上限，可全额报销1440元。",
-                  "trace_summary": {"measurement": "gateway-v2", "total_tokens": 30}}
+                  "trace": [{"kind": "model", "gateway_attempt": 1, "tokens": {"total": 30}}],
+                  "execution": {"track": "arena_loop", "resource_mode": "egress"}}
         async def runner(framework, payload, **_):
             self.assertNotEqual(payload["api_key"], "fixture-secret")
             if framework == "baseline":
@@ -370,12 +563,12 @@ class ArenaTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200, response.text)
             record = response.json()
             self.assertEqual(record["system_prompt"], "fixture prompt")
-            self.assertEqual([r["resource_mode"] for r in record["results"]], ["egress", "native"])
+            self.assertEqual([r["resource_mode"] for r in record["results"]], ["egress", "unverified"])
             self.assertEqual(record["results"][0]["mechanism_tags"], ["中央工具循环"])
             self.assertTrue(record["results"][0]["evaluation"]["answer_correct"])
             self.assertNotIn("fixture-secret", response.text)
             self.assertIn("[redacted]", record["results"][1]["error"])
-            current = client.get("/api/aggregate", params={"measurement": "gateway-v2"}).json()
+            current = client.get("/api/aggregate", params={"measurement": trace_timing.MEASUREMENT}).json()
             self.assertEqual({row["id"]: row["success"] for row in current["frameworks"]},
                              {"baseline": 1, "agentscope": 0})
             filtered = client.get("/api/aggregate", params={
@@ -387,10 +580,62 @@ class ArenaTests(unittest.TestCase):
             (Path(tmp) / "legacy.json").write_text(json.dumps(old), encoding="utf-8")
             mixed = client.get("/api/aggregate").json()
             self.assertTrue(mixed["mixed_measurement"])
-            self.assertTrue(all(row["avg_tokens"] is None for row in mixed["frameworks"]))
+            self.assertEqual(mixed["metric_measurement"], trace_timing.MEASUREMENT)
+            self.assertEqual({row["id"]: row["avg_tokens"] for row in mixed["frameworks"]},
+                             {"baseline": 30, "agentscope": None})
+
+    def test_dashboard_keeps_metrics_across_cohorts_and_filters_a_private_batch(self):
+        def run(identifier, tokens, end_to_end, passed, provider="live", batch="local-batch"):
+            evaluation = ({"case": identifier, "version": "fixture", "answer_correct": passed,
+                           "resources_verified": None, "passed": passed} if passed is not None else None)
+            return {"id": identifier, "ts": "2026-12-02 12:00:00", "task": identifier, "model": "fixture",
+                    "config_id": identifier, "measurement": trace_timing.MEASUREMENT,
+                    "manifest": {"provider_mode": provider}, "experiment": {"id": batch},
+                    "results": [{"framework": "baseline", "answer": "done", "evaluation": evaluation,
+                                 "elapsed_s": 1, "end_to_end_s": end_to_end, "trace": [
+                                     {"kind": "model", "request_id": identifier, "gateway_attempt": 1,
+                                      "start_s": 0, "end_s": .25, "elapsed_s": .25,
+                                      "tokens": {"total": tokens}},
+                                 ]}]}
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(server, "RESULTS", Path(tmp)), \
+                patch.object(model_profiles, "ROOT", Path(tmp) / "models"), TestClient(server.app) as client:
+            self.assertEqual(self.add_profile(client).status_code, 201)
+            owner = model_profiles.owner_of(client.cookies.get(model_profiles.COOKIE))
+            rows = [
+                run("passes", 10, 3, True),
+                run("fails-check", 30, 5, False),
+                run("fixed-response", 1, .1, True, "deterministic_fixture", "fixture-batch"),
+                run("no-review", 100, 8, None, batch="manual-batch"),
+            ]
+            for row in rows:
+                (Path(tmp) / f"{row['id']}.json").write_text(json.dumps(dict(row, owner=owner)), encoding="utf-8")
+            data = client.get("/api/aggregate").json()
+            self.assertTrue(data["mixed_cohorts"])
+            self.assertTrue(data["metric_excludes_fixture"])
+            self.assertEqual(data["frameworks"][0]["timing_samples"], 3)
+            by_batch = client.get("/api/aggregate", params={"batch": "local-batch"}).json()
+            self.assertEqual(by_batch["total_runs"], 2)
+            row, = by_batch["frameworks"]
+            self.assertEqual(row["avg_tokens"], 20)
+            self.assertEqual(row["p50_end_to_end_s"], 4)
+            self.assertEqual(row["metric_samples"]["avg_tool_calls"], 2)
+            self.assertEqual(row["avg_tool_calls"], 0)
+            cohort = next(item["id"] for item in by_batch["cohorts"] if item["task"] == "passes")
+            selected = client.get("/api/aggregate", params={"batch": "local-batch", "cohort": cohort}).json()
+            self.assertEqual(selected["metric_scope"], "cohort")
+            self.assertEqual(selected["frameworks"][0]["avg_tokens"], 10)
+            manual = client.get("/api/aggregate", params={"batch": "manual-batch"}).json()
+            self.assertEqual(manual["frameworks"][0]["avg_tokens"], 100)
+            traces = client.get("/api/traces", params={"batch": "local-batch"}).json()
+            self.assertEqual({entry["run_id"] for entry in traces}, {"passes", "fails-check"})
+            with TestClient(server.app) as guest:
+                self.assertEqual(guest.get("/api/aggregate", params={"batch": "local-batch"}).json()["batches"], [])
 
     def test_reimbursement_requires_correct_amount_and_positive_conclusion(self):
-        for answer in ("", "1440元，标准500元，不可以全额报销。", "1440.01元，标准500元，可以全额报销。"):
+        for answer in ("", "1440元，标准500元，不可以全额报销。", "1440.01元，标准500元，可以全额报销。",
+                       "住宿总额 500 元，每晚上限 1440 元，可以全额报销。",
+                       "总额1440元，住宿总额500元，每晚上限500元，可以全额报销。"):
             with self.subTest(answer=answer):
                 result = evaluate(REIMBURSEMENT_TASK, {"answer": answer}, "native")
                 self.assertFalse(result["answer_correct"])
@@ -404,15 +649,145 @@ class ArenaTests(unittest.TestCase):
         score = evaluate(case["task"], result, "native")
         self.assertTrue(score["answer_correct"])
         self.assertFalse(score["resources_verified"])
+        physical = {"kind": "tool", "tool_ok": True, "timing_source": "mcp"}
+        stock = dict(physical, tool="unit_convert", execution_id="stock",
+                     verified_arguments={"value": 3.75, "from_unit": "km", "to_unit": "m"},
+                     result="3.75 km = 3750 m", start_s=.2, end_s=.21)
+        segment = dict(physical, tool="unit_convert", execution_id="segment",
+                       verified_arguments={"value": .19, "from_unit": "km", "to_unit": "m"},
+                       result="0.19 km = 190 m", start_s=.22, end_s=.24)
+        calculation = dict(physical, tool="calculator", execution_id="calc",
+                           verified_arguments={"expression": "3750 - 16*145 - 5*190 - 3750*0.06"},
+                           result="255", start_s=.4, end_s=.45)
         result["trace"].extend([
-            {"kind": "tool", "tool": "mcp__arena__unit_convert", "result": "3750 m"},
-            {"kind": "tool", "tool": "unit_convert", "result": "190 m"},
-            {"kind": "tool", "tool": "calculator", "result": "255"},
+            dict(calculation, start_s=.1, end_s=.15), dict(stock, result="3750 m and 190 m"),
         ])
+        self.assertFalse(evaluate(case["task"], result, "native")["resources_verified"])
+        result["trace"][1:] = [stock, segment, dict(calculation, start_s=.1, end_s=.15)]
+        self.assertFalse(evaluate(case["task"], result, "native")["resources_verified"])
+        result["trace"][1:] = [stock, segment, calculation]
         self.assertTrue(evaluate(case["task"], result, "native")["resources_verified"])
+        reserve = dict(calculation, execution_id="reserve", verified_arguments={"expression": "3750*.06"},
+                       result="225", start_s=.3, end_s=.32)
+        used = dict(calculation, execution_id="orders", verified_arguments={"expression": "16*145+5*190"},
+                    result="3270", start_s=.31, end_s=.34)
+        staged = dict(calculation, execution_id="available", verified_arguments={"expression": "3750-225-3270"})
+        result["trace"][1:] = [stock, segment, reserve, used, staged]
+        self.assertTrue(evaluate(case["task"], result, "native")["resources_verified"])
+        result["trace"][-1] = dict(staged, start_s=.33)
+        self.assertFalse(evaluate(case["task"], result, "native")["resources_verified"])
         wrong = dict(case["expected"], shortage_m=64)
         result["answer"] = json.dumps(wrong)
         self.assertFalse(evaluate(case["task"], result, "native")["answer_correct"])
+
+    def test_framework_echo_never_satisfies_required_tool(self):
+        case = {"id": "tool", "expected": {"exact": "4", "tools": ["calculator"]}}
+        result = {"answer": "4", "trace": [{"kind": "model"}, {"kind": "tool", "tool": "calculator",
+                  "tool_ok": True, "result": "4", "timing_source": "observed"}]}
+        score = datasets.grade("demo", case, result, "native")
+        self.assertTrue(score["answer_correct"])
+        self.assertFalse(score["passed"])
+        self.assertEqual(score["resource_status"], "unverified")
+
+    def test_deduplicated_execution_and_paired_intervals(self):
+        from experiments import paired_deltas, paired_schedule
+
+        trace = [{"kind": "tool", "tool": "calculator", "execution_id": "once",
+                  "tool_ok": True, "timing_source": "mcp"}] * 2
+        self.assertEqual(trace_timing.summarize_trace(trace)["tool_calls"], 1)
+        jobs = list(paired_schedule(["case"], ["a", "b", "c"], 3, 42, 1))
+        self.assertEqual(jobs, list(paired_schedule(["case"], ["a", "b", "c"], 3, 42, 1)))
+        self.assertEqual([repeat for _, repeat, _ in jobs], [-1, 0, 1, 2])
+        self.assertEqual({order[0] for _, _, order in jobs[1:]}, {"a", "b", "c"})
+        execution = {"track": "framework", "resource_mode": "native", "sdk_version": "test"}
+        first = {"framework": "a", "execution": execution, "end_to_end_s": 2, "evaluation": {"passed": True}}
+        second = dict(first, framework="b", end_to_end_s=3)
+        block = {"id": "case", "experiment": {"id": "one", "track": "framework"}, "results": [first, second]}
+        warmup = dict(block, experiment={**block["experiment"], "warmup": True})
+        failed = dict(block, results=[first, dict(second, evaluation={"passed": False})])
+        mixed = dict(block, results=[first, dict(second, execution={**execution, "track": "arena_loop"})])
+        pairs = paired_deltas([block] * 10 + [warmup, failed, mixed])
+        self.assertEqual(len(pairs), 1)
+        self.assertEqual(pairs[0]["paired_samples"], 10)
+        self.assertEqual(pairs[0]["eligible_blocks"], 11)
+        self.assertEqual(pairs[0]["bootstrap_95_s"], [1, 1])
+
+    def test_paired_dataset_keeps_warmup_and_rotates_real_order(self):
+        order = []
+
+        async def run(framework, payload, *, stagger):
+            self.assertFalse(stagger)
+            self.assertEqual(payload["middlewares"]["benchmark_generation"]["temperature"], 0)
+            self.assertIn("_arena_memory_path", payload)
+            order.append(framework)
+            return {"framework": framework, "answer": "4", "elapsed_s": 1, "end_to_end_s": 1.2,
+                    "execution": {"track": "framework", "resource_mode": "none", "sdk_version": "fixture"}}
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(server, "RESULTS", Path(tmp)), \
+                patch.object(datasets, "ROOT", Path(tmp)), patch.object(server, "run_one", side_effect=run), \
+                patch.object(model_profiles, "ROOT", Path(tmp) / "models"), TestClient(server.app) as client:
+            model = self.add_profile(client).json()
+            case = {"id": "simple", "task": "算出结果", "expected": {"exact": "4"}}
+            dataset = client.post("/api/datasets", json={"name": "fixture", "filename": "cases.jsonl",
+                                                        "content": json.dumps(case)}).json()
+            started = client.post(f"/api/datasets/{dataset['id']}/runs", json={
+                "frameworks": ["jiuwen", "langgraph"], "model_config_id": model["id"],
+                "comparison_track": "framework", "repetitions": 2, "seed": 9, "warmup": True,
+            })
+            self.assertEqual(started.status_code, 202, started.text)
+            batch_id = started.json()["id"]
+            for _ in range(100):
+                batch = client.get(f"/api/dataset-runs/{batch_id}").json()
+                if batch["status"] != "running":
+                    break
+                time.sleep(.01)
+            self.assertEqual(batch["status"], "completed", batch)
+            self.assertEqual((batch["completed"], batch["total"]), (3, 3))
+            self.assertEqual(order[2:4], order[4:6][::-1])
+            self.assertTrue(batch["cases"][0]["experiment"]["warmup"])
+            self.assertEqual(batch["summary"]["jiuwen"]["metrics"]["end_to_end_s"]["samples"], 2)
+            self.assertEqual(batch["paired_deltas"][0]["paired_samples"], 2)
+            history = client.get(f"/api/history/{batch['cases'][1]['run_id']}").json()
+            self.assertEqual(history["manifest"]["grading"], "arena-grade-v3")
+            self.assertNotIn("fixture-secret", json.dumps(history))
+
+    def test_runner_timeout_keeps_wall_clock_and_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sleeper = Path(tmp) / "sleeper.py"
+            sleeper.write_text("import time\ntime.sleep(10)\n", encoding="utf-8")
+            spec = {"sleeper": {"python": sys.executable, "script": str(sleeper)}}
+            with patch.dict(server.FRAMEWORKS, spec), patch.object(server, "RUN_TIMEOUT", .04):
+                result = asyncio.run(server.run_one("sleeper", {}, stagger=False))
+        self.assertEqual(result["status"], "timeout")
+        self.assertGreaterEqual(result["end_to_end_s"], .04)
+        self.assertNotIn("elapsed_s", result)
+
+    def test_middleware_retry_counts_distinct_attempts_and_missing_usage(self):
+        trace = []
+        statuses = iter((429, 200, 200))
+
+        def reply(_request):
+            status = next(statuses)
+            answer = {"choices": [{"message": {"role": "assistant", "content": "OK"}}]}
+            if status == 200 and not any(entry.get("status") == 200 for entry in trace):
+                answer["usage"] = {"total_tokens": 15}
+            return httpx.Response(status, json=answer)
+
+        async def run():
+            transport = TracedTransport(build_chain({}), trace, "fixture", inner=httpx.MockTransport(reply))
+            async with httpx.AsyncClient(transport=transport) as client:
+                request = {"model": "fixture", "messages": [{"role": "user", "content": "test"}]}
+                for _ in range(2):
+                    response = await client.post("https://fixture.test/v1/chat/completions", json=request)
+                    self.assertEqual(response.status_code, 200)
+
+        with patch("asyncio.sleep", new_callable=AsyncMock):
+            asyncio.run(run())
+        summary = summarize_trace(trace_timing.finish_trace(trace, 0))
+        self.assertEqual((summary["llm_calls"], summary["gateway_attempts"], summary["gateway_retries"]), (2, 3, 1))
+        self.assertEqual(trace[0]["request_id"], trace[1]["request_id"])
+        self.assertIsNone(summary["total_tokens"])
+        self.assertEqual((summary["reported_tokens"], summary["usage_reported"], summary["usage_expected"]), (15, 1, 2))
 
 
 if __name__ == "__main__":

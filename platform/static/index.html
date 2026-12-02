@@ -47,13 +47,6 @@ button.go:disabled{opacity:.5;cursor:not-allowed}
 .hist-item .t{color:var(--muted);font-size:12px;white-space:nowrap}
 h2.sec{font-size:15px;font-weight:500;margin:22px 0 10px}
 .hint{font-size:12px;color:var(--muted);margin-top:8px}
-.mw-box{margin-top:14px;border-top:1px dashed var(--border);padding-top:12px}
-.mw-row{display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-top:6px}
-.mw-item{display:flex;align-items:center;gap:6px;font-size:13px}
-.mw-item input[type=checkbox]{accent-color:var(--purple)}
-.mw-item input[type=text],.mw-item input[type=number]{border:1px solid var(--border);border-radius:6px;padding:4px 8px;font:inherit;font-size:12px}
-.mw-item input[type=text]{width:260px}
-.mw-item input[type=number]{width:90px}
 .trace{margin-top:10px;border-top:1px dashed var(--border);padding-top:8px}
 .trace summary{cursor:pointer;font-size:12px;color:var(--purple);font-weight:500}
 .tstep{display:flex;gap:8px;align-items:baseline;font-size:12px;padding:4px 0;border-bottom:1px solid var(--bg)}
@@ -61,8 +54,6 @@ h2.sec{font-size:15px;font-weight:500;margin:22px 0 10px}
 .tstep .d{color:var(--muted)}
 .tstep details{flex:1}
 .tstep pre{white-space:pre-wrap;font-size:11px;background:var(--bg);border-radius:6px;padding:6px;margin-top:4px;max-height:180px;overflow:auto}
-.tbar{height:6px;border-radius:3px;background:var(--purple-bg);position:relative;margin:2px 0 6px}
-.tbar i{position:absolute;left:0;top:0;bottom:0;background:var(--purple);border-radius:3px}
 .cap-box{margin-top:14px;border-top:1px dashed var(--border);padding-top:12px}
 .cap-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-top:8px}
 .cap-cell{border:1px solid var(--border);border-radius:8px;padding:10px}
@@ -121,19 +112,39 @@ h2.sec{font-size:15px;font-weight:500;margin:22px 0 10px}
                 <p class="hint">裸 API 和 MetaGPT 使用中央工具循环，知识库通过预检索注入。</p>
               </div>
             </details>
-            <details class="settings">
-              <summary>提示词与中间件</summary>
-              <label class="field">提示词模板<select id="promptTpl" onchange="applyTpl()"></select></label>
-              <label class="field">系统提示词<textarea id="sysPrompt">You are a helpful assistant. 请用简体中文回答。</textarea></label>
-              <div class="mw-box"><div class="mw-row">
-                <label class="mw-item"><input type="checkbox" id="mwTracing" checked>Trace 跟踪</label>
-                <label class="mw-item"><input type="checkbox" id="mwBudget">Token 预算<input type="number" id="mwBudgetNum" value="500" min="1" aria-label="最大输出 Token"></label>
-                <label class="mw-item"><input type="checkbox" id="mwPrefix">提示词注入<input type="text" id="mwPrefixText" aria-label="提示词前缀"></label>
-                <label class="mw-item"><input type="checkbox" id="mwMemory">长期记忆<input type="text" id="mwMemoryScope" value="global" aria-label="记忆域" style="width:90px"><input type="number" id="mwMemoryTopK" value="3" min="1" aria-label="记忆条数" style="width:60px"></label>
-                <label class="mw-item"><input type="checkbox" id="mwContext">上下文窗口<input type="number" id="mwContextKeep" value="12" min="2" aria-label="保留消息数"></label>
-                <button type="button" class="soft-button" onclick="showMemory()">查看记忆</button>
-              </div></div>
-            </details>
+            <div class="run-settings">
+              <details class="config-panel" id="promptSettings">
+                <summary>
+                  <span class="config-icon prompt-icon" aria-hidden="true"></span>
+                  <span class="config-heading"><strong>系统提示词</strong><span>为各框架设定角色、格式和规则</span></span>
+                  <span class="config-badge active" id="promptSummary">通用助手</span><span class="config-chevron" aria-hidden="true"></span>
+                </summary>
+                <div class="config-body">
+                  <p class="config-help">选择适合任务的模板，或填写自己的要求。具体问题写在上方的「对比任务」。</p>
+                  <fieldset class="prompt-options" id="promptOptions" aria-label="选择提示词模板"></fieldset>
+                  <div class="prompt-preview" id="promptPreview">
+                    <div class="prompt-preview-head"><strong>提示词预览</strong><button type="button" class="soft-button" id="editPrompt">用此模板编辑</button></div>
+                    <p id="promptText">You are a helpful assistant. 请用简体中文回答。</p>
+                  </div>
+                  <div class="prompt-editor" id="promptEditor" hidden>
+                    <label class="field" for="sysPrompt">自定义系统提示词</label>
+                    <textarea id="sysPrompt" aria-describedby="promptHelp" placeholder="例如：你是数据审核员。用中文回答，并按结论、依据、待核实项三部分输出。">You are a helpful assistant. 请用简体中文回答。</textarea>
+                    <p class="config-help" id="promptHelp">可以写角色、输出格式和约束，例如要求结论附上来源，缺少依据时标注待核实。</p>
+                  </div>
+                </div>
+              </details>
+              <details class="config-panel" id="middlewareSettings">
+                <summary>
+                  <span class="config-icon middleware-icon" aria-hidden="true"></span>
+                  <span class="config-heading"><strong>中间件</strong><span>配置追踪、输出预算、记忆和上下文</span></span>
+                  <span class="config-badge active" id="middlewareCount">1 项已开启</span><span class="config-chevron" aria-hidden="true"></span>
+                </summary>
+                <div class="config-body">
+                  <p class="config-help">这些设置用于「开始对比」。评测集批次固定记录 Trace，并隔离用例之间的记忆。</p>
+                  <div id="middlewareOptions" class="middleware-options"></div>
+                </div>
+              </details>
+            </div>
             <div class="run-footer"><p id="runSelection"></p><button type="button" class="go" id="goBtn" onclick="runCompare()" disabled>开始对比 <span aria-hidden="true">→</span></button></div>
           </div>
           <div class="card">
@@ -250,6 +261,21 @@ h2.sec{font-size:15px;font-weight:500;margin:22px 0 10px}
             <div class="panel-title"><h2>运行批次</h2><a href="#compare" class="text-link">调整运行配置 →</a></div>
             <form id="batchForm">
               <label class="field">评测集<select id="datasetSelect" required></select></label>
+                <details class="batch-case">
+                  <summary>配对评测与重复次数</summary>
+                  <label class="field">对照方式<select id="batchTrack" name="comparison_track">
+                    <option value="exploratory">快速对比</option>
+                    <option value="framework">框架自主执行</option>
+                    <option value="integrated">实际集成</option>
+                    <option value="arena_loop">Arena 工具循环</option>
+                  </select></label>
+                  <p>配对评测将同一用例交给各框架依次运行，每轮轮换执行顺序。预热单独保留。</p>
+                  <div id="batchSchedule" hidden>
+                    <label class="field">每题正式重复次数<input id="batchRepetitions" type="number" min="1" max="20" value="10"></label>
+                    <label class="field">顺序种子<input id="batchSeed" type="number" min="0" max="2147483647" value="42"></label>
+                    <label><input id="batchWarmup" type="checkbox" checked> 每题预热一轮</label>
+                  </div>
+                </details>
               <div class="run-footer"><p id="batchConfig"></p><button class="go" id="batchBtn" disabled>运行评测</button></div>
               <div class="feedback" id="batchFeedback" role="status"></div>
             </form>
@@ -276,6 +302,7 @@ h2.sec{font-size:15px;font-weight:500;margin:22px 0 10px}
   </main>
 </div>
 
+<script src="/static/trace-ui.js"></script>
 <script>
 let FRAMEWORKS = [];
 let CAPS = {tools:[],skills:[],knowledge_bases:[],prompt_templates:[],mcp_servers:[]};
@@ -297,7 +324,7 @@ async function init(){
     if (button) toggleFw(button.dataset.framework);
   });
   selectFrameworks(true);
-  document.getElementById('promptTpl').innerHTML = CAPS.prompt_templates.map(t=>`<option value="${esc(t.text)}">${esc(t.label)}</option>`).join('');
+  renderPromptOptions(CAPS.prompt_templates);
   renderCaps();
   renderResourceCatalogs();
   updateSelection();
@@ -312,10 +339,9 @@ async function init(){
 
 function loadBenchmark(benchmark){
   document.getElementById('task').value = benchmark.task;
-  document.getElementById('sysPrompt').value = benchmark.system_prompt;
+  loadSystemPrompt(benchmark.system_prompt);
   document.getElementById('capNative').checked = benchmark.capabilities.native_mount;
-  document.getElementById('mwTracing').checked = true;
-  for(const id of ['mwPrefix','mwBudget','mwMemory','mwContext']) document.getElementById(id).checked = false;
+  resetMiddlewareOptions();
   for(const [selector,key] of [['.capTool','tools'],['.capSkill','skills'],['.capKb','knowledge']]){
     const enabled = new Set(benchmark.capabilities[key]);
     for(const input of document.querySelectorAll(selector)) input.checked = enabled.has(input.value);
@@ -333,9 +359,6 @@ function renderCaps(){
     box('capSkill', s.name, s.name, s.description, previous.skills)).join('') || '<span class="d">暂无 Skill</span>';
   byId('kbList').innerHTML = CAPS.knowledge_bases.map(k =>
     box('capKb', k.id, k.name, `${k.docs} 篇文档`, previous.knowledge)).join('') || '<span class="d">暂无知识库</span>';
-}
-function applyTpl(){
-  document.getElementById('sysPrompt').value = document.getElementById('promptTpl').value;
 }
 function collectCapabilities(){
   const cap = {};
@@ -380,41 +403,6 @@ function mechanismTags(tags){
   return tags?.length ? `<span class="mechanism-tags" aria-label="运行机制">${tags.map(tag=>`<span class="mechanism-tag">${esc(tag)}</span>`).join('')}</span>` : '';
 }
 
-function collectMiddlewares(){
-  const mw = {tracing: document.getElementById('mwTracing').checked};
-  if(document.getElementById('mwPrefix').checked){
-    mw.prompt_prefix = document.getElementById('mwPrefixText').value.trim();
-  }
-  if(document.getElementById('mwBudget').checked){
-    mw.max_tokens = parseInt(document.getElementById('mwBudgetNum').value)||500;
-  }
-  if(document.getElementById('mwMemory').checked){
-    mw.memory = {scope: document.getElementById('mwMemoryScope').value.trim()||'global',
-                 top_k: parseInt(document.getElementById('mwMemoryTopK').value)||3};
-  }
-  if(document.getElementById('mwContext').checked){
-    mw.context_window = {keep: parseInt(document.getElementById('mwContextKeep').value)||12};
-  }
-  return mw;
-}
-
-async function showMemory(){
-  const scopes = await fetch('/api/memory').then(r=>r.json()).catch(()=>({}));
-  const names = Object.keys(scopes);
-  if(!names.length){alert('记忆库为空。勾选「长期记忆」跑一次对比后，结论会自动记录。');return;}
-  const scope = names.length===1? names[0] : prompt('记忆域：'+names.map(n=>`${n}(${scopes[n]}条)`).join('  ')+'\n输入要查看的 scope：', names[0]);
-  if(!scope) return;
-  const items = await fetch('/api/memory/'+encodeURIComponent(scope)).then(r=>r.json());
-  const text = items.map(it=>`[${it.ts}] 问：${it.task}\n答：${it.summary}`).join('\n\n');
-  const w = window.open('','_blank','width=720,height=560');
-  if (!w) return;
-  w.document.title = '记忆库 · '+scope;
-  const pre = w.document.createElement('pre');
-  pre.style.whiteSpace = 'pre-wrap';
-  pre.textContent = text;
-  w.document.body.append(pre);
-}
-
 async function runCompare(){
   const task = document.getElementById('task').value.trim();
   if(!task){
@@ -423,6 +411,7 @@ async function runCompare(){
     return;
   }
   if (compareRunning || !selected.size || !byId('model').value) return;
+  if (!validateMiddlewareOptions()) return;
   compareRunning = true;
   updateSelection();
   const capabilities = collectCapabilities();
@@ -450,28 +439,36 @@ async function runCompare(){
 
 function traceHtml(r){
   const tr = r.trace||[];
-  if(!tr.length) return '';
   const sum = r.trace_summary||{};
-  const maxT = Math.max(...tr.map(t=>t.elapsed_s||0), 0.001);
+  const overview = traceSummaryParts(sum).join(' · ');
+  if(!tr.length) return overview ? `<p class="hint">${esc(overview)}</p>` : '';
   const steps = tr.map(t=>{
+    const time = traceTimeRange(t.start_s, t.end_s, traceStepDuration(t));
     if(t.kind==='tool'){
       return `<div class="tstep tool">
         <span class="n">T${t.seq}</span>
         <details>
-          <summary>工具 ${esc(t.tool)}(${esc(t.arguments||'')})</summary>
-          <pre>result: ${esc(t.result||'')}</pre>
+          <summary>${esc(['工具 '+t.tool, traceToolSource(t), traceToolStatus(t), time].filter(Boolean).join(' · '))}</summary>
+          ${t.parent_seq!=null?`<span class="d">请求来源 #${esc(t.parent_seq)}</span>`:''}
+          ${t.call_id?`<span class="d">调用 ID <code>${esc(t.call_id)}</code></span>`:''}
+          ${t.execution_id?`<span class="d">执行 ID <code>${esc(t.execution_id)}</code></span>`:''}
+          <pre>参数 ${esc(t.arguments||'')}</pre><pre>结果 ${esc(t.result||'')}</pre>
+          ${traceDocumentLines(t).map(source=>`<pre>命中文档 ${esc(source)}</pre>`).join('')}
         </details>
       </div>`;
     }
+    if(t.kind==='context'){
+      return `<div class="tstep"><span class="n">#${t.seq}</span><details><summary>知识库预检索 · ${time} · ${t.context_found?'已注入参考资料':'无可用片段'}</summary>
+        ${traceDocumentLines(t).map(source=>`<pre>命中文档 ${esc(source)}</pre>`).join('')}</details></div>`;
+    }
     const tok = t.tokens||{};
-    const pct = Math.round((t.elapsed_s||0)/maxT*100);
     const tools = (t.tool_calls||[]).filter(Boolean).map(c=>typeof c==='string'?c:((c.function||{}).name||'')).filter(Boolean);
     const declared = (t.tools_declared||[]).filter(Boolean);
     return `<div class="tstep">
       <span class="n">#${t.seq}</span>
       <details>
-        <summary>${t.elapsed_s}s · ${tok.total??'?'} tok (入${tok.prompt??'?'}/出${tok.completion??'?'})${t.gateway_attempt>1?' · 重试 '+(t.gateway_attempt-1):''}${t.status>=400?' · HTTP '+t.status:''}${tools.length?' · 请求工具:'+esc(tools.join(',')):''}${t.finish_reason==='length'?' · 被预算截断':''}${t.error?' · 出错':''}</summary>
-        <div class="tbar"><i style="width:${pct}%"></i></div>
+        <summary>模型请求 · ${time} · ${tok.total??'—'} tok（入 ${tok.prompt??'—'} / 出 ${tok.completion??'—'}）${traceAttemptStatus(t)?' · '+esc(traceAttemptStatus(t)):''}${t.finish_reason==='length'?' · 达到输出上限':''}</summary>
+        ${tools.length?`<pre>模型请求的工具 ${esc(tools.join(', '))}</pre>`:''}
         ${declared.length?`<pre>框架声明的工具(${declared.length}): ${esc(declared.join(', '))}</pre>`:''}
         ${t.system?`<pre>system: ${esc(t.system)}</pre>`:''}
         ${t.last_user?`<pre>user: ${esc(t.last_user)}</pre>`:''}
@@ -480,13 +477,10 @@ function traceHtml(r){
       </details>
     </div>`;
   }).join('');
-  const toolInfo = sum.tool_calls? ` · ${sum.tool_calls} 次工具执行` : '';
-  return `<div class="trace"><details><summary>Trace 轨迹：${sum.llm_calls??'—'} 次 LLM 调用${toolInfo} · 网关请求 ${sum.gateway_attempts??'—'} 次</summary>${steps}</details></div>`;
+  return `<div class="trace"><details><summary>Trace 轨迹${overview?' · '+esc(overview):''}</summary>${steps}</details></div>`;
 }
 
-function render(rec){
-  const ok = rec.results.filter(r=>r.ok && r.elapsed_s!=null);
-  const fastest = ok.length? ok.reduce((a,b)=>a.elapsed_s<b.elapsed_s?a:b).framework : null;
+function render(rec, target=document.getElementById('resultArea')){
   const cards = rec.results.map(r=>{
     const framework = FRAMEWORKS.find(f=>f.id===r.framework);
     const heading = `<h3>${esc(r.framework_label || framework?.label || r.framework)}</h3>${mechanismTags(r.mechanism_tags || framework?.mechanism_tags)}`;
@@ -495,17 +489,16 @@ function render(rec){
         <div class="badges"><span class="badge err">失败</span></div>
         <div class="errbox">${esc(r.error || '空回答')}</div>${traceHtml(r)}</div>`;
     }
-    const best = r.framework===fastest && ok.length>1;
     const sum = r.trace_summary||{};
     return `<div class="res">${heading}
       <div class="badges">
-        <span class="badge t">${r.elapsed_s}s</span>
+        <span class="badge t">端到端 ${traceDuration(r.end_to_end_s)}</span>
+        <span class="badge t">运行器 ${traceDuration(r.elapsed_s)}</span>
         <span class="badge k">${r.tokens!=null? r.tokens+' tokens':'tokens 未报告'}</span>
-        ${sum.llm_calls!=null?`<span class="badge k">${sum.llm_calls} 次调用</span>`:''}
-        ${sum.tool_calls?`<span class="badge tool">${sum.tool_calls} 次工具</span>`:''}
-        ${r.resource_mode?`<span class="badge mw">${({native:'原生挂载',egress:'出口注入',none:'无挂载'})[r.resource_mode]}</span>`:''}
-        ${r.evaluation?`<span class="badge mw">答案 ${r.evaluation.answer_correct==null?'未评分':r.evaluation.answer_correct?'达标':'未达标'} · 资源 ${r.evaluation.resources_verified==null?'待验证':r.evaluation.resources_verified?'达标':'未达标'}</span>`:''}
-        ${best?'<span class="badge best">最快</span>':''}
+        ${sum.llm_calls!=null?`<span class="badge k">${sum.llm_calls} 次模型轮次</span>`:''}
+        ${sum.measurement==='gateway-v3' && sum.tool_calls!=null?`<span class="badge tool">${sum.tool_calls} 次工具执行</span>`:''}
+        ${r.resource_mode?`<span class="badge mw">${traceExecutionLabel(r.execution)} · ${traceResourceLabel(r.resource_mode)}</span>`:''}
+        ${r.evaluation?`<span class="badge mw">答案 ${r.evaluation.answer_correct==null?'未评分':r.evaluation.answer_correct?'达标':'未达标'} · 资源 ${traceEvidenceLabel(r.evaluation)}</span>`:''}
       </div>
       <div class="answer">${esc(r.answer)}</div>${traceHtml(r)}</div>`;
   }).join('');
@@ -513,9 +506,10 @@ function render(rec){
   const cap = rec.capabilities||{};
   const mwTags = [mw.tracing?'Trace':'', mw.prompt_prefix?'提示词注入':'', mw.max_tokens?('预算'+mw.max_tokens):'', mw.memory?('记忆:'+(mw.memory.scope||mw.memory)):'', mw.context_window?('窗口'+(mw.context_window.keep||mw.context_window)):''].filter(Boolean).join(' · ');
   const capTags = [(cap.tools||[]).length?('工具:'+cap.tools.join(',')):'', (cap.skills||[]).length?('Skill:'+cap.skills.join(',')):'', (cap.knowledge||[]).length?('知识库:'+cap.knowledge.join(',')):''].filter(Boolean).join(' · ');
-  document.getElementById('resultArea').innerHTML =
+  target.innerHTML =
     `<h2 class="sec">对比结果 <span style="font-weight:400;font-size:12px;color:var(--muted)">模型 ${esc(rec.model)}${rec.embedding_source?' · 向量模型 '+esc(rec.embedding_source.name):''} · 总墙钟 ${rec.wall_s}s · ${esc(rec.ts)}${mwTags?' · 中间件: '+esc(mwTags):''}${capTags?' · 能力: '+esc(capTags):''}</span></h2>
-     <div class="grid">${cards}</div>`;
+     <div class="grid">${cards}</div>
+     ${rec.manifest?`<details><summary>运行清单</summary><pre class="answer">${esc(JSON.stringify(rec.manifest,null,2))}</pre></details>`:''}`;
 }
 
 async function loadHistory(){
@@ -523,10 +517,24 @@ async function loadHistory(){
   const el = document.getElementById('histCard');
   if(!items.length){el.innerHTML='<div class="status">暂无记录，跑一次对比试试</div>';return;}
   el.innerHTML = items.map(i=>
-    `<button type="button" class="hist-item" onclick="showHist('${esc(i.id)}')">
+    `<details class="history-entry" data-history-id="${esc(i.id)}">
+    <summary class="hist-item">
       <span>${esc(i.task)}</span>
       <span class="t">${esc(i.model)} · ${i.frameworks.length} 框架 · ${esc(i.ts)}</span>
-    </button>`).join('');
+    </summary><div class="history-result"></div></details>`).join('');
+  el.querySelectorAll('.history-entry').forEach(entry=>entry.addEventListener('toggle',async()=>{
+    if(!entry.open || entry.dataset.loaded) return;
+    entry.dataset.loaded = 'pending';
+    const content = entry.querySelector('.history-result');
+    content.textContent = '正在加载运行记录…';
+    try {
+      render(await api('/api/history/'+encodeURIComponent(entry.dataset.historyId)), content);
+      entry.dataset.loaded = 'true';
+    } catch(error) {
+      delete entry.dataset.loaded;
+      content.textContent = error.message;
+    }
+  }));
 }
 async function showHist(id){
   const rec = await api('/api/history/'+encodeURIComponent(id));
@@ -536,6 +544,7 @@ async function showHist(id){
   byId('resultArea').scrollIntoView();
 }
 </script>
+<script src="/static/run-settings.js"></script>
 <script src="/static/workbench.js"></script>
 </body>
 </html>

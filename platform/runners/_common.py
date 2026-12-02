@@ -18,6 +18,7 @@ import json
 import os
 import sys
 import time
+from importlib.metadata import PackageNotFoundError, version
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from middleware import (  # noqa: E402
@@ -25,6 +26,14 @@ from middleware import (  # noqa: E402
     make_sync_client_kwargs,
     summarize_trace,
 )
+from trace_timing import capture_native, finish_trace, is_model_step  # noqa: E402
+
+SDK_PACKAGES = {
+    "baseline": "openai", "agentscope": "agentscope", "langgraph": "langgraph", "crewai": "crewai",
+    "smolagents": "smolagents", "pydanticai": "pydantic-ai-slim", "openai_agents": "openai-agents",
+    "googleadk": "google-adk", "maf": "agent-framework", "llamaindex": "llama-index-core",
+    "metagpt": "metagpt", "jiuwen": "openjiuwen",
+}
 
 
 def read_input():
@@ -67,26 +76,84 @@ def mcp_url(cfg):
     """
     from urllib.parse import urlencode
 
+    if "_runtime_evidence" in cfg:
+        cfg["_runtime_evidence"]["mcp_configured"] = True
     cap = cfg.get("capabilities") or {}
     q = {key: ",".join(cap.get(name) or []) for key, name in (
         ("tools", "tools"), ("skills", "skills"), ("kb", "knowledge"),
     )}
     if cap.get("knowledge_ticket"):
         q["knowledge_ticket"] = cap["knowledge_ticket"]
+    if cfg.get("trace_capture"):
+        q["trace_capture"] = cfg["trace_capture"]
     return os.environ.get("ARENA_MCP_URL", MCP_URL) + "?" + urlencode(q)
 
 
-def emit(answer="", elapsed_s=0.0, tokens=None, error=None, steps=None, trace=None):
+def describe_execution(cfg, trace, error):
+    cap = cfg.get("capabilities") or {}
+    fw = cfg["framework"]
+    runtime = cfg["_runtime_evidence"]
+    models = [row for row in trace if is_model_step(row)]
+    declared = {name for row in models for name in row.get("tools_declared", []) if name}
+    central = {name for row in models for name in row.get("central_tools_declared", [])}
+    native_names = declared - central
+    asked = set(cap.get("tools") or [])
+    wanted = bool(asked or cap.get("skills") or cap.get("knowledge"))
+    mcp_tools = {row.get("tool") for row in trace if row.get("timing_source") == "mcp"}
+    if runtime.get("mcp_configured"):
+        mcp_tools.update(tool for tool in asked | {"search_knowledge", "load_skill"}
+                         if any(name == tool or name.endswith(("_" + tool, "/" + tool)) for name in native_names))
+    confirmed_mcp = bool(mcp_tools)
+    prefetch = any(row.get("name") == "knowledge_prefetch" for row in trace)
+    central_used = bool(central) or any(row.get("timing_source") == "central" for row in trace)
+    egress = central_used or prefetch
+    mode = ("mixed" if confirmed_mcp and egress else "native" if confirmed_mcp else "egress" if egress
+            else "unverified" if wanted else "none")
+    fallback = "native_mcp_unavailable" if cap.get("native_mount") and egress and not confirmed_mcp else None
+    retrieval_modes = sorted({source["mode"] for row in trace for source in row.get("knowledge_sources", [])
+                              if source.get("mode")})
+    generations = {json.dumps(row.get("generation", {}), sort_keys=True) for row in models}
+    sdk = SDK_PACKAGES.get(fw, SDK_PACKAGES["maf"] if fw.startswith("maf_") else None)
+    sdk_version = runtime.get("sdk_version")
+    if sdk:
+        try:
+            sdk_version = version(sdk)
+        except PackageNotFoundError:
+            pass
+    return {
+        "track": "arena_loop" if central_used or (fw == "baseline" and models) else
+                 "integrated" if cfg.get("comparison_track") == "integrated" and models else
+                 "framework" if models and (mode in {"native", "none"}) else "unverified",
+        "resource_mode": mode, "fallback": fallback,
+        "tool_loop": "arena" if central_used else "framework" if fw != "baseline" and models else "none",
+        "knowledge": ("mcp_and_prefetch" if prefetch and "search_knowledge" in mcp_tools else "prefetch" if prefetch else
+                      "mcp" if cap.get("knowledge") and "search_knowledge" in mcp_tools else
+                      "unverified" if cap.get("knowledge") else "none"),
+        "skills": ("native_files" if runtime.get("native_skill_files") else
+                   "mcp_catalog" if cap.get("skills") and "load_skill" in mcp_tools else
+                   "prompt_catalog" if cap.get("skills") and egress else
+                   "unverified" if cap.get("skills") else "none"),
+        "status": "failed" if error else "observed" if models else "unverified",
+        "sdk_package": sdk or ("@deepseek-ai/dsh" if fw == "dsh" else None),
+        "sdk_version": sdk_version, "python": sys.version.split()[0],
+        "mcp_configured": bool(runtime.get("mcp_configured")),
+        "retrieval_modes": retrieval_modes,
+        "generation_profiles": [json.loads(value) for value in sorted(generations)],
+    }
+
+
+def emit(answer="", elapsed_s=0.0, tokens=None, error=None, steps=None, trace=None, tracing=True, execution=None):
     trace = trace or []
-    summary = summarize_trace(trace)
+    summary = summarize_trace(trace, tracing)
     print(json.dumps({
         "answer": answer,
-        "elapsed_s": round(elapsed_s, 2),
+        "elapsed_s": round(elapsed_s, 6),
         "tokens": summary["total_tokens"],
         "sdk_tokens": tokens,
         "steps": steps,
         "trace": trace,
         "trace_summary": summary,
+        "execution": execution,
         "error": error,
     }, ensure_ascii=False))
 
@@ -94,10 +161,18 @@ def emit(answer="", elapsed_s=0.0, tokens=None, error=None, steps=None, trace=No
 def run_and_emit(fn):
     cfg = read_input()
     trace = []
-    t0 = time.time()
-    try:
-        answer, tokens, steps = fn(cfg, trace)
-        emit(answer=answer, elapsed_s=time.time() - t0, tokens=tokens,
-             steps=steps, trace=trace)
-    except Exception as e:  # noqa: BLE001
-        emit(elapsed_s=time.time() - t0, error=f"{type(e).__name__}: {e}", trace=trace)
+    with capture_native(cfg) as (runtime, capture):
+        started = time.perf_counter()
+        runtime = dict(runtime, trace_origin=started, _runtime_evidence={})
+        answer, tokens, steps, error = "", None, None, None
+        try:
+            answer, tokens, steps = fn(runtime, trace)
+        except Exception as exc:  # noqa: BLE001
+            error = f"{type(exc).__name__}: {exc}"
+        elapsed = time.perf_counter() - started
+        if capture:
+            error = error.replace(capture.name, "[redacted]") if error else None
+        trace = finish_trace(trace, started, capture)
+        emit(answer=answer, elapsed_s=elapsed, tokens=tokens, steps=steps, error=error, trace=trace,
+             execution=describe_execution(runtime, trace, error),
+             tracing=(runtime.get("middlewares") or {}).get("tracing", True))

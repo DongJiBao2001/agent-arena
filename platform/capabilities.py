@@ -16,6 +16,7 @@ or executed centrally in the transport tool loop, so all frameworks share
 the exact same capability implementations.
 """
 import datetime
+import hashlib
 import json
 import math
 import re
@@ -68,8 +69,10 @@ def _load_skill(name: str) -> str:
 
 
 def _search_knowledge(query: str, kb: str = "", top_k: int = 3, *, kb_ids=None,
-                      knowledge_ticket=None) -> str:
+                      knowledge_ticket=None, evidence=None) -> str:
     hits, note = _knowledge_hits(query, kb or None, int(top_k), kb_ids, knowledge_ticket)
+    if evidence is not None:
+        evidence.extend(knowledge_sources(hits))
     if not hits:
         return note + "no relevant knowledge found"
     return note + "\n\n".join(
@@ -438,6 +441,7 @@ def search_kb(query, kb_id=None, top_k=3, *, kb_ids=None, embedding=None, cache_
     for d, path in kbs:
         cache = _ensure_vectors(d, path, embedding, cache_id, len(qvec)) if qvec is not None else {}
         for doc in d.get("docs", []):
+            version = hashlib.sha256(doc["text"].encode("utf-8")).hexdigest()
             for ch in _chunks(doc["text"]):
                 lex = _score(query, ch)
                 cos = None
@@ -455,6 +459,8 @@ def search_kb(query, kb_id=None, top_k=3, *, kb_ids=None, embedding=None, cache_
                     threshold = 0.1
                 if s > threshold:
                     hits.append({"score": round(s, 3), "mode": mode,
+                                 "kb_id": path.stem,
+                                 "document_version": version,
                                  "kb_name": d["name"], "doc": doc["title"],
                                  "chunk": ch})
     hits.sort(key=lambda h: h["score"], reverse=True)
@@ -471,9 +477,16 @@ def _knowledge_hits(query, kb_id, top_k, kb_ids, ticket):
     return search_kb(query, kb_id=kb_id, top_k=top_k, kb_ids=kb_ids), ""
 
 
-def knowledge_prompt(query, kb_ids, top_k=3, *, knowledge_ticket=None):
+def knowledge_sources(hits):
+    return [{key: hit[key] for key in ("kb_id", "kb_name", "doc", "document_version", "mode") if key in hit}
+            for hit in hits]
+
+
+def knowledge_prompt(query, kb_ids, top_k=3, *, knowledge_ticket=None, evidence=None):
     """Static RAG mode: retrieve for the task, inject into system prompt."""
     hits, note = _knowledge_hits(query, None, top_k, kb_ids or [], knowledge_ticket)
+    if evidence is not None:
+        evidence.extend(knowledge_sources(hits))
     if not hits:
         return ""
     lines = ["# 参考知识（来自共享知识库，回答时优先依据这些内容）"]

@@ -9,9 +9,11 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, ValidationError, model_validator
 
-from evaluation import _tool_results, run_ok
+from evaluation import document_evidence, grade_result, resource_check, tool_evidence
+from experiments import paired_deltas, percentile
 from parallel_audit import parse_json
 from resource_files import RESOURCE_DIR, write_json
+from trace_timing import argument_key, result_key
 
 ROOT = RESOURCE_DIR
 BYTES_LIMIT = 1_000_000
@@ -20,19 +22,35 @@ ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1
 CaseId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,100}$")]
 
 
+class ToolCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: CaseId
+    tool: ShortText
+    arguments: dict[str, JsonValue] | None = None
+    result: ShortText | None = None
+    count: int = Field(default=1, ge=1, le=20)
+    after: list[CaseId] = Field(default_factory=list, max_length=20)
+
+
 class Checks(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
     exact: ShortText | None = None
     contains: list[ShortText] = Field(default_factory=list, max_length=30)
     json_value: JsonValue = Field(default=None, alias="json")
     tools: list[ShortText] = Field(default_factory=list, max_length=20)
+    tool_evidence: list[ToolCheck] = Field(default_factory=list, max_length=20)
     knowledge_sources: list[ShortText] = Field(default_factory=list, max_length=20)
 
     @model_validator(mode="after")
     def nonempty(self):
         if (self.exact is None and not self.contains and "json_value" not in self.model_fields_set
-                and not self.tools and not self.knowledge_sources):
-            raise ValueError("expected 至少包含 exact、contains、json、tools 或 knowledge_sources 中的一项")
+                and not self.tools and not self.knowledge_sources and not self.tool_evidence):
+            raise ValueError("expected 至少需要一项答案或资源检查")
+        seen = set()
+        for step in self.tool_evidence:
+            if step.id in seen or not set(step.after) <= seen:
+                raise ValueError("tool_evidence 的 id 必须唯一，after 只能引用前面的检查")
+            seen.add(step.id)
         return self
 
 
@@ -142,29 +160,25 @@ def grade(dataset_id, case, result, resource_mode=None):
             checks["json"] = _same_json(parse_json(answer), expected["json"])
         except (TypeError, ValueError):
             checks["json"] = False
-    answer_correct = run_ok(result) and all(checks.values()) if checks else None
     required = expected.get("tools", [])
     trace = result.get("trace") or []
-    tool_checks = {f"tool:{name}": any(True for _ in _tool_results(trace, name)) for name in required}
-    source_checks = {}
-    if expected.get("knowledge_sources"):
-        evidence = list(_tool_results(trace, "search_knowledge"))
-        if resource_mode == "egress":
-            evidence.extend(
-                text for entry in trace
-                for text in (entry.get("system_all") or [str(entry.get("system") or "")])
-                if "# 参考知识（来自共享知识库" in text
-            )
-        source_checks = {
-            f"knowledge:{source}": any(f"[{source}]" in text for text in evidence)
-            for source in expected["knowledge_sources"]
-        }
-    resource_checks = tool_checks | source_checks
-    resources = all(resource_checks.values()) if resource_checks else None
-    checks.update(resource_checks)
-    return {"case": f"dataset-{dataset_id}-{case['id']}", "checks": checks,
-            "answer_correct": answer_correct, "resources_verified": resources,
-            "passed": run_ok(result) and all(checks.values())}
+    resources = {f"tool:{name}": resource_check(bool(tool_evidence(trace, name)), trace) for name in required}
+    matches = {}
+    for step in expected.get("tool_evidence", []):
+        dependencies = [matches[key] for key in step.get("after") or []]
+        matched = [entry for entry in tool_evidence(trace, step["tool"])
+                   if (step.get("arguments") is None or entry.get("arguments_digest") == argument_key(step["arguments"]))
+                   and (step.get("result") is None or entry.get("result_digest") == result_key(step["result"]))
+                   and all(previous and all(pre.get("end_s") is not None and entry.get("start_s") is not None
+                                           and pre["end_s"] <= entry["start_s"] for pre in previous)
+                           for previous in dependencies)]
+        passed = len(matched) == step.get("count", 1)
+        matches[step["id"]] = matched if passed else []
+        resources[f"execution:{step['id']}"] = resource_check(passed, trace)
+    sources = {f"{item.get('kb_name')} / {item.get('doc')}" for item in document_evidence(trace, resource_mode)}
+    resources.update({f"knowledge:{name}": resource_check(name in sources, trace)
+                      for name in expected.get("knowledge_sources", [])})
+    return grade_result(f"dataset-{dataset_id}-{case['id']}", result, checks, resources)
 
 
 def case_summary(record, case_id):
@@ -173,11 +187,15 @@ def case_summary(record, case_id):
         trace = result.get("trace_summary") or {}
         entries.append({
             "framework": result["framework"], "ok": result["ok"],
+            "execution": result.get("execution"), "status": result.get("status"),
+            "end_to_end_s": result.get("end_to_end_s"),
             "elapsed_s": result.get("elapsed_s"),
             "tokens": trace.get("total_tokens"), "llm_calls": trace.get("llm_calls"),
+            "gateway_attempts": trace.get("gateway_attempts"),
             "tool_calls": trace.get("tool_calls"), "evaluation": result["evaluation"],
         })
-    return {"id": case_id, "run_id": record["id"], "results": entries}
+    return {"id": case_id, "run_id": record["id"], "results": entries,
+            "experiment": record.get("experiment"), "comparable": record.get("comparable", True)}
 
 
 def public_run(record, detail=False):
@@ -185,16 +203,22 @@ def public_run(record, detail=False):
     public["completed"] = len(record["cases"])
     if detail:
         public["cases"] = record["cases"]
+        public["paired_deltas"] = paired_deltas(record["cases"])
         summary = {}
         for framework in record["frameworks"]:
-            rows = [result for case in record["cases"] for result in case["results"]
+            rows = [result for case in record["cases"] if not (case.get("experiment") or {}).get("warmup")
+                    and case.get("comparable", True) for result in case["results"]
                     if result["framework"] == framework]
+            track = (record.get("schedule") or {}).get("track")
+            passing = [row for row in rows if row["evaluation"]["passed"] and (
+                track is None or (row.get("execution") or {}).get("track") == track)]
             metrics = {}
-            for field in ("elapsed_s", "tokens", "llm_calls", "tool_calls"):
-                numbers = [row[field] for row in rows if row[field] is not None]
+            for field in ("end_to_end_s", "elapsed_s", "tokens", "llm_calls", "gateway_attempts", "tool_calls"):
+                numbers = [row[field] for row in passing if row.get(field) is not None]
                 metrics[field] = {"average": round(sum(numbers) / len(numbers), 2) if numbers else None,
-                                  "samples": len(numbers)}
+                                  "samples": len(numbers), "p50": percentile(numbers, .5), "p90": percentile(numbers, .9)}
             summary[framework] = {"passed": sum(row["evaluation"]["passed"] for row in rows),
-                                  "completed": len(rows), "metrics": metrics}
+                                  "completed": len(rows), "metrics": metrics,
+                                  "timeouts": sum(row.get("status") == "timeout" for row in rows)}
         public["summary"] = summary
     return public

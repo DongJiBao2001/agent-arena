@@ -16,6 +16,12 @@ Built-in middlewares:
 """
 import json
 import time
+from threading import Lock
+from uuid import uuid4
+
+from trace_timing import argument_key, argument_payload, is_model_step, result_key, summarize_trace, timing, tool_ok
+
+_trace_lock = Lock()
 
 def _resolve_httpx():
     """Pick the httpx flavor the local openai SDK expects (v3 uses httpx2)."""
@@ -57,10 +63,15 @@ class TracingMiddleware(MiddlewareBase):
         payload = ctx["payload"]
         msgs = payload.get("messages") or []
         entry = {
+            "kind": "model",
             "framework": ctx["framework"],
+            "request_id": ctx["request_id"],
             "gateway_attempt": ctx["gateway_attempt"],
-            "upstream_stream": bool(payload.get("stream")),
+            "sdk_stream_requested": ctx["sdk_stream_requested"],
+            "central_tools_declared": sorted(ctx.get("central_tools") or []),
             "model": payload.get("model"),
+            "generation": {key: payload[key] for key in ("temperature", "top_p", "max_tokens", "max_completion_tokens",
+                                                          "seed", "reasoning_effort") if key in payload},
             "n_messages": len(msgs),
             "last_user": _last_text(msgs, "user"),
             "system": _last_text(msgs, "system"),
@@ -80,19 +91,24 @@ class TracingMiddleware(MiddlewareBase):
             resp = await next_handler()
         except Exception as e:
             entry["error"] = f"{type(e).__name__}: {e}"
-            entry["elapsed_s"] = round(time.perf_counter() - started, 3)
+            entry.update(timing(started, time.perf_counter(), "gateway"))
             _append_trace(ctx["trace"], entry)
             raise
-        entry["elapsed_s"] = round(time.perf_counter() - started, 3)
+        entry.update(timing(started, time.perf_counter(), "gateway"))
         entry["status"] = resp.status_code
         try:
             data = resp.json()
             usage = data.get("usage") or {}
+            prompt = usage.get("prompt_tokens")
+            completion = usage.get("completion_tokens")
+            total = usage.get("total_tokens")
+            if total is None and all(type(value) is int and value >= 0 for value in (prompt, completion)):
+                total = prompt + completion
             entry["tokens"] = {
-                "prompt": usage.get("prompt_tokens"),
-                "completion": usage.get("completion_tokens"),
-                "total": usage.get("total_tokens"),
+                "prompt": prompt, "completion": completion, "total": total,
             }
+            if resp.status_code >= 400 and isinstance(data.get("error"), dict):
+                entry["error"] = str(data["error"].get("message") or "")[:300]
             choices = data.get("choices") or []
             if choices:
                 msg = choices[0].get("message") or {}
@@ -108,12 +124,14 @@ class TracingMiddleware(MiddlewareBase):
         except Exception:  # noqa: BLE001
             entry["response_preview"] = "(non-JSON or streamed response)"
         _append_trace(ctx["trace"], entry)
+        ctx["response_seq"] = entry["seq"]
         return resp
 
 
 def _append_trace(trace, entry):
-    entry["seq"] = len(trace) + 1
-    trace.append(entry)
+    with _trace_lock:
+        entry["seq"] = len(trace) + 1
+        trace.append(entry)
 
 
 class PromptPrefixMiddleware(MiddlewareBase):
@@ -315,9 +333,21 @@ class CapabilityMiddleware(MiddlewareBase):
             if sp:
                 extra.append(sp)
         if self.cap.get("knowledge"):
-            kp = knowledge_prompt(self.task, self.cap["knowledge"],
-                                  top_k=self.cap.get("kb_top_k", 3),
-                                  knowledge_ticket=self.cap.get("knowledge_ticket"))
+            started = time.perf_counter()
+            kp = ""
+            sources = []
+            try:
+                kp = knowledge_prompt(self.task, self.cap["knowledge"],
+                                      top_k=self.cap.get("kb_top_k", 3),
+                                      knowledge_ticket=self.cap.get("knowledge_ticket"), evidence=sources)
+            finally:
+                if ctx.get("tracing"):
+                    _append_trace(ctx["trace"], {
+                        "kind": "context", "framework": ctx["framework"], "name": "knowledge_prefetch",
+                        "knowledge_bases": self.cap["knowledge"], "context_found": bool(kp),
+                        "knowledge_sources": sources,
+                        **timing(started, time.perf_counter(), "prefetch"),
+                    })
             if kp:
                 extra.append(kp)
         if extra and not ctx.get("cap_injected"):
@@ -331,6 +361,15 @@ class CapabilityMiddleware(MiddlewareBase):
                     msgs.insert(0, {"role": "system", "content": block})
                 ctx["cap_injected"] = True
                 ctx["rewritten"] = True
+        return await next_handler()
+
+
+class BenchmarkGenerationMiddleware(MiddlewareBase):
+    def __init__(self, generation):
+        self.generation = generation
+
+    async def on_model_call(self, ctx, next_handler):
+        ctx["payload"].update(self.generation)
         return await next_handler()
 
 
@@ -354,6 +393,8 @@ def build_chain(mw_cfg: dict, cap_cfg: dict = None, task: str = ""):
         chain.append(PromptPrefixMiddleware(mw_cfg["prompt_prefix"]))
     if mw_cfg.get("max_tokens"):
         chain.append(TokenBudgetMiddleware(mw_cfg["max_tokens"]))
+    if mw_cfg.get("benchmark_generation"):
+        chain.append(BenchmarkGenerationMiddleware(mw_cfg["benchmark_generation"]))
     if mw_cfg.get("tracing", True):
         chain.append(TracingMiddleware())
     return chain
@@ -388,14 +429,13 @@ def sse_response(resp, model=None):
     content = msg.get("content")
     if content:
         delta0["content"] = content
-    tcs = msg.get("tool_calls")
-    if tcs:
-        delta0["tool_calls"] = [
-            {"index": i, "id": tc.get("id"), "type": "function",
-             "function": tc.get("function") or {}}
-            for i, tc in enumerate(tcs)
-        ]
     chunk(delta0)
+    # Some streaming clients apply only the first tool delta of each event.
+    for index, call in enumerate(msg.get("tool_calls") or []):
+        chunk({"tool_calls": [{
+            "index": index, "id": call.get("id"), "type": call.get("type") or "function",
+            "function": call.get("function") or {},
+        }]})
     chunk({}, fin=finish, usage=data.get("usage"))
     lines.append("data: [DONE]")
     body = ("\n\n".join(lines) + "\n\n").encode("utf-8")
@@ -416,59 +456,48 @@ def _stream_reply(response, request, model):
 
 
 def _record_native_tools(trace: list, msgs: list, framework: str):
-    """Record tool steps executed by the framework's OWN loop.
-
-    Frameworks serialize history differently (smolagents flattens tool
-    calls into assistant/user text), so the reliable signal is the LLM
-    response's tool_calls array captured by TracingMiddleware. When the
-    NEXT request arrives, those tools have been executed by the framework;
-    record one trace step per requested tool. Results are recovered from
-    role=tool messages when present (OpenAI-style frameworks), otherwise
-    from the new user/assistant text (smolagents-style).
-    """
-    last_entry = next((entry for entry in reversed(trace)
-                       if entry.get("kind") != "tool" and entry.get("framework") == framework), None)
-    if not last_entry:
+    """Observe native tool results by call ID. The gateway cannot time these."""
+    results, declarations = {}, {}
+    for message in msgs:
+        if message.get("role") == "assistant":
+            for call in message.get("tool_calls") or []:
+                if isinstance(call, dict) and call.get("id"):
+                    declarations[call["id"]] = call.get("function") or {}
+        elif message.get("role") == "tool" and (call_id := message.get("tool_call_id")):
+            results[call_id] = (message.get("content") or "", declarations.get(call_id))
+    if not results:
         return
-    tcs = last_entry.get("tool_calls") or []
-    if not tcs:
-        return
-    if last_entry.get("_tools_recorded"):
-        return
-    results = {}
-    for m in msgs:
-        if m.get("role") == "tool":
-            results[m.get("tool_call_id")] = m.get("content") or ""
-    # smolagents-style: tool output arrives as the next user message text
-    fallback = ""
-    for m in reversed(msgs):
-        if m.get("role") in ("user", "assistant") and m.get("content"):
-            c = m["content"]
-            fallback = c if isinstance(c, str) else json.dumps(c, ensure_ascii=False)
-            break
-    for tc in tcs:
-        if isinstance(tc, dict):
+    recorded = {(entry.get("parent_seq"), entry.get("call_id")) for entry in trace
+                if entry.get("kind") == "tool" and entry.get("framework") == framework}
+    observed_at = time.perf_counter()
+    processed = set()
+    for entry in reversed(list(trace)):
+        if not is_model_step(entry) or entry.get("framework") != framework:
+            continue
+        for tc in entry.get("tool_calls") or []:
+            if not isinstance(tc, dict):
+                continue
             fn = tc.get("function") or {}
             name, args, cid = fn.get("name"), fn.get("arguments"), tc.get("id")
-        else:
-            name, args, cid = str(tc), "", None
-        if name in ("final_answer",):
-            continue
-        result = results.get(cid) or fallback
-        if not isinstance(result, str):
-            result = json.dumps(result, ensure_ascii=False)
-        trace.append({
-            "seq": len(trace) + 1,
-            "kind": "tool",
-            "framework": framework,
-            "tool": name,
-            "arguments": str(args)[:200],
-            "result": result[:400],
-            "elapsed_s": 0,
-            "call_id": cid,
-            "native": True,
-        })
-    last_entry["_tools_recorded"] = True
+            if not name or name == "final_answer" or cid not in results or cid in processed:
+                continue
+            result, declaration = results[cid]
+            if declaration and (declaration.get("name") != name
+                                or argument_key(declaration.get("arguments")) != argument_key(args)):
+                continue
+            processed.add(cid)
+            if (entry.get("seq"), cid) in recorded:
+                continue
+            if not isinstance(result, str):
+                result = json.dumps(result, ensure_ascii=False)
+            _append_trace(trace, {
+                "kind": "tool", "framework": framework, "tool": name,
+                "arguments": str(args)[:200], "result": result[:400],
+                "elapsed_s": None, "call_id": cid, "parent_seq": entry.get("seq"),
+                "native": True, "timing_source": "observed",
+                "tool_ok": None if tool_ok(result) else False,
+                "_argument_key": argument_key(args), "_observed_at": observed_at,
+            })
 
 
 class TracedTransport(httpx.AsyncBaseTransport):
@@ -509,11 +538,14 @@ class TracedTransport(httpx.AsyncBaseTransport):
             "task": self.task,
             "rewritten": False,
             "central_tools": set(),
+            "tracing": bool(self.tracer),
+            "sdk_stream_requested": bool(ctx_note),
         }
-        if not self.tool_loop:
+        if self.tracer:
             _record_native_tools(self.trace, payload.get("messages") or [], self.framework)
 
         async def send_once():
+            ctx["request_id"] = uuid4().hex
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             headers = [(k, v) for k, v in request.headers.raw
                        if k.lower() not in (b"content-length",)]
@@ -552,10 +584,14 @@ class TracedTransport(httpx.AsyncBaseTransport):
                 ours = [tc for tc in tcs
                         if (tc.get("function") or {}).get("name") in central]
                 if not ours:
+                    if self.tracer and self.framework in {"baseline", "metagpt"}:
+                        _record_skipped_tools(ctx, tcs)
                     # No central tool requested (native tool or plain text):
                     # hand the response back to the framework.
                     return resp
                 payload["messages"].append(msg)
+                if self.tracer:
+                    _record_skipped_tools(ctx, [call for call in tcs if call not in ours])
                 for tc in tcs:
                     fn = tc.get("function") or {}
                     started = time.perf_counter()
@@ -566,9 +602,9 @@ class TracedTransport(httpx.AsyncBaseTransport):
                         result = ("This tool is handled by the agent framework. "
                                   "Proceed with the agent's own tool protocol.")
                     else:
-                        result = _execute_central_tool(fn, ctx["capabilities"])
-                    if fn.get("name") in central:
-                        _record_central_tool(self.trace, fn, result, started)
+                        result, skip_reason = _execute_central_tool(fn, ctx["capabilities"])
+                        if self.tracer:
+                            _record_central_tool(ctx, tc, result, started, skip_reason)
                     payload["messages"].append({
                         "role": "tool",
                         "tool_call_id": tc.get("id"),
@@ -581,11 +617,6 @@ class TracedTransport(httpx.AsyncBaseTransport):
         for mw in reversed(self.chain):
             handler = _wrap(mw, ctx, handler)
         resp = await handler()
-        if ctx_note and self.trace:
-            for t in reversed(self.trace):
-                if t.get("kind") != "tool":
-                    t["note"] = ctx_note
-                    break
         return _stream_reply(resp, request, payload.get("model")) if ctx_note else resp
 
 
@@ -595,15 +626,37 @@ def _wrap(mw, ctx, next_handler):
     return call
 
 
-def _record_central_tool(trace, fn, result, started):
-    _append_trace(trace, {
+def _record_central_tool(ctx, call, result, started, skip_reason=None):
+    fn = call.get("function") or {}
+    _append_trace(ctx["trace"], {
         "kind": "tool",
+        "framework": ctx["framework"],
         "tool": fn.get("name"),
+        "call_id": call.get("id"),
+        "parent_seq": ctx["response_seq"],
+        "execution_id": uuid4().hex if skip_reason is None else None,
+        "_arguments": argument_payload(fn.get("arguments")),
         "arguments": str(fn.get("arguments"))[:200],
         "result": result[:400],
-        "tool_ok": not result.startswith("error:"),
-        "elapsed_s": round(time.perf_counter() - started, 3),
+        "result_digest": result_key(result),
+        "tool_ok": not skip_reason and tool_ok(result),
+        "skip_reason": skip_reason,
+        **timing(started, time.perf_counter(), "skipped" if skip_reason else "central"),
     })
+
+
+def _record_skipped_tools(ctx, calls):
+    declared = {(tool.get("function") or {}).get("name") for tool in ctx["payload"].get("tools") or []}
+    for call in calls:
+        fn = call.get("function") or {}
+        name = fn.get("name")
+        _append_trace(ctx["trace"], {
+            "kind": "tool", "framework": ctx["framework"], "tool": name, "call_id": call.get("id"),
+            "parent_seq": ctx["response_seq"], "arguments": str(fn.get("arguments"))[:200],
+            "timing_source": "skipped", "elapsed_s": None, "tool_ok": False,
+            "skip_reason": "not_exposed" if name not in declared else "not_dispatched",
+            "_observed_at": time.perf_counter(),
+        })
 
 
 def _execute_central_tool(fn, cap_cfg):
@@ -617,8 +670,8 @@ def _execute_central_tool(fn, cap_cfg):
         except json.JSONDecodeError:
             args = None
         if not isinstance(args, dict) or args.get("name") not in cap_cfg.get("skills", []):
-            return "error: skill not selected for this task"
-    return execute_tool(name, arguments)
+            return "error: skill not selected for this task", "outside_scope"
+    return execute_tool(name, arguments), None
 
 
 class SyncTracedTransport(httpx.BaseTransport):
@@ -650,11 +703,13 @@ class SyncTracedTransport(httpx.BaseTransport):
             ctx_note = None
         ctx = {"payload": payload, "trace": self.trace,
                "framework": self.framework, "task": self.task,
-               "rewritten": False, "central_tools": set()}
-        if not self.tool_loop:
+               "rewritten": False, "central_tools": set(), "tracing": bool(self.tracer),
+               "sdk_stream_requested": bool(ctx_note)}
+        if self.tracer:
             _record_native_tools(self.trace, payload.get("messages") or [], self.framework)
 
         async def send_once():
+            ctx["request_id"] = uuid4().hex
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             headers = [(k, v) for k, v in request.headers.raw
                        if k.lower() != b"content-length"]
@@ -693,8 +748,12 @@ class SyncTracedTransport(httpx.BaseTransport):
                 ours = [tc for tc in tcs
                         if (tc.get("function") or {}).get("name") in central]
                 if not ours:
+                    if self.tracer and self.framework in {"baseline", "metagpt"}:
+                        _record_skipped_tools(ctx, tcs)
                     return resp
                 payload["messages"].append(msg)
+                if self.tracer:
+                    _record_skipped_tools(ctx, [call for call in tcs if call not in ours])
                 for tc in tcs:
                     fn = tc.get("function") or {}
                     started = time.perf_counter()
@@ -702,9 +761,9 @@ class SyncTracedTransport(httpx.BaseTransport):
                         result = ("This tool is handled by the agent framework. "
                                   "Proceed with the agent's own tool protocol.")
                     else:
-                        result = _execute_central_tool(fn, ctx["capabilities"])
-                    if fn.get("name") in central:
-                        _record_central_tool(self.trace, fn, result, started)
+                        result, skip_reason = _execute_central_tool(fn, ctx["capabilities"])
+                        if self.tracer:
+                            _record_central_tool(ctx, tc, result, started, skip_reason)
                     payload["messages"].append({
                         "role": "tool",
                         "tool_call_id": tc.get("id"),
@@ -808,21 +867,4 @@ def make_sync_client_kwargs(mw_cfg: dict, trace: list, framework: str,
             transport=SyncTracedTransport(chain, trace, framework, tool_loop=tool_loop, task=task),
             timeout=timeout,
         )
-    }
-
-
-def summarize_trace(trace):
-    llm_trace = [t for t in trace if t.get("kind") != "tool"]
-    tool_trace = [t for t in trace if t.get("kind") == "tool"]
-    totals = [(t.get("tokens") or {}).get("total") for t in llm_trace
-              if t.get("status") != 429 or (t.get("tokens") or {}).get("total") is not None]
-    usage_complete = bool(totals) and all(isinstance(value, int) for value in totals)
-    return {
-        "measurement": "gateway-v2",
-        "llm_calls": sum(t.get("gateway_attempt") == 1 for t in llm_trace) if llm_trace else None,
-        "gateway_attempts": len(llm_trace) if llm_trace else None,
-        "tool_calls": len(tool_trace),
-        "tools_used": [t.get("tool") for t in tool_trace],
-        "total_tokens": sum(totals) if usage_complete else None,
-        "llm_time_s": round(sum(t.get("elapsed_s") or 0 for t in llm_trace), 2) if llm_trace else None,
     }

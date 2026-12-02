@@ -81,7 +81,16 @@ def parse_json(text):
     text = text.strip()
     if text.startswith("```") and text.endswith("```"):
         text = text.split("\n", 1)[-1][:-3].strip()
-    return json.loads(text)
+    def unique_object(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("JSON contains a duplicate key")
+        return obj
+
+    def reject_constant(value):
+        raise ValueError(f"Invalid JSON constant: {value}")
+
+    return json.loads(text, object_pairs_hook=unique_object, parse_constant=reject_constant)
 
 
 def audit_checks(answer):
@@ -93,8 +102,12 @@ def audit_checks(answer):
         data = {}
     policy = data.get("policy")
     invoices = data.get("invoices")
+    amounts = data.get("amounts")
     return {
-        "amounts": data.get("amounts") == EXPECTED_AMOUNTS,
+        "keys": data.keys() == PACKETS.keys(),
+        "amounts": amounts == EXPECTED_AMOUNTS and all(
+            type(value) is int for key, value in amounts.items() if key != "mismatches"
+        ) and all(type(value) is int for value in amounts["mismatches"].values()),
         "policy": isinstance(policy, dict)
         and all(isinstance(codes, list) and all(isinstance(code, str) for code in codes)
                 for codes in policy.values())

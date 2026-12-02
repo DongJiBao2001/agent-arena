@@ -201,6 +201,7 @@ function updateBatchControls(){
   byId('batchConfig').textContent = [model.selectedOptions[0]?.text, selection, retrieval].filter(Boolean).join(' · ');
   byId('batchBtn').disabled = startingBatch || Boolean(activeBatch) ||
     !model.value || !selected.size || !byId('datasetSelect').value;
+  byId('batchSchedule').hidden = byId('batchTrack').value === 'exploratory';
 }
 
 function metric(metric, unit=''){
@@ -212,16 +213,19 @@ function renderBatch(batch){
   const label = key => FRAMEWORKS.find(item => item.id === key)?.label || key;
   const results = Object.entries(batch.summary).map(([framework, row]) => `<tr>
     <td>${esc(label(framework))}</td><td>${row.passed} / ${row.completed}${row.completed?' · '+Math.round(100*row.passed/row.completed)+'%':''}</td>
-    <td class="metric">${metric(row.metrics.elapsed_s, ' s')}</td><td class="metric">${metric(row.metrics.tokens)}</td>
-    <td class="metric">${metric(row.metrics.llm_calls)}</td><td class="metric">${metric(row.metrics.tool_calls)}</td>
+    <td>${row.timeouts}</td><td class="metric">${row.metrics.end_to_end_s?.p50==null?'—':
+      `${traceDuration(row.metrics.end_to_end_s.p50)} / ${traceDuration(row.metrics.end_to_end_s.p90)} (${row.metrics.end_to_end_s.samples})`}</td>
+    <td class="metric">${metric(row.metrics.tokens)}</td>
+    <td class="metric">${metric(row.metrics.llm_calls)}</td><td class="metric">${metric(row.metrics.gateway_attempts)}</td><td class="metric">${metric(row.metrics.tool_calls)}</td>
   </tr>`).join('');
   const cases = batch.cases.map(item => `<details class="batch-case">
-    <summary>${esc(item.id)} · ${item.results.filter(row => row.evaluation.passed).length}/${item.results.length} 通过</summary>
+    <summary>${esc(item.id)}${item.experiment?(item.experiment.warmup?' · 预热':` · 第 ${item.experiment.repeat+1} 轮`):''} · ${item.results.filter(row => row.evaluation.passed).length}/${item.results.length} 通过</summary>
     <ul class="res-list">${item.results.map(row => `<li>${esc(label(row.framework))}
       <strong class="${row.evaluation.passed?'pass':'fail'}">${row.evaluation.passed?'通过':'未通过'}</strong>
-      · ${row.elapsed_s??'—'} 秒 · ${row.tokens??'—'} Token
+      · ${traceExecutionLabel(row.execution)} · ${traceEvidenceLabel(row.evaluation)}
+      · ${traceDuration(row.end_to_end_s)} · ${row.tokens??'—'} Token
       <span>${Object.entries(row.evaluation.checks).map(([check, pass]) =>
-        `${esc(check)} ${pass?'✓':'×'}`).join(' · ')}</span></li>`).join('')}</ul>
+        `${esc(check)} ${pass==null?'?':pass?'✓':'×'}`).join(' · ')}</span></li>`).join('')}</ul>
     <button type="button" class="soft-button" data-case-run="${esc(item.run_id)}">查看答案与 Trace</button>
   </details>`).join('');
   byId('batchResult').innerHTML = `<article class="card res-panel batch-summary">
@@ -230,9 +234,15 @@ function renderBatch(batch){
     <button type="button" class="soft-button" data-use-config>复用此配置</button></div></div>
     <p>${esc(batch.model)} · ${batch.frameworks.length} 个框架${batch.embedding_source?' · 向量模型 '+esc(batch.embedding_source.name):''}${batch.error?' · '+esc(batch.error):''}</p>
     <table class="data-table"><thead><tr><th scope="col">框架</th><th scope="col">通过 / 已执行</th>
-    <th scope="col">平均耗时</th><th scope="col">平均 Token</th><th scope="col">平均模型调用</th><th scope="col">平均工具调用</th></tr></thead>
+    <th scope="col">超时</th><th scope="col">端到端 P50 / P90</th><th scope="col">平均 Token</th><th scope="col">平均模型轮次</th><th scope="col">平均网关尝试</th><th scope="col">平均工具执行</th></tr></thead>
     <tbody>${results}</tbody></table>
-    <p>括号内为有指标的样本数。</p>
+    <p>耗时与用量使用验证通过的正式样本，括号内显示有效样本数。</p>
+    ${batch.schedule?`<div class="upload-box"><h3>配对耗时差</h3>
+      <p>同一题、同一轮和同一执行方式两端均通过时纳入，差值为后列框架减前列框架。</p>
+      ${(batch.paired_deltas||[]).map(d=>`<p>${esc(d.case)} · ${esc(label(d.first))} / ${esc(label(d.second))}
+        · ${d.paired_samples}/${d.eligible_blocks} 对 · 中位差 ${d.median_delta_s==null?'—':d.median_delta_s+' s'}
+        ${d.bootstrap_95_s?`· 95% 区间 ${d.bootstrap_95_s.join(' 至 ')} s`:'· 至少 10 对后计算置信区间'}</p>`).join('') || '<p>暂无同条件配对样本。</p>'}
+    </div>`:''}
     <div class="upload-box"><h3>逐题记录</h3>${cases || '<p>等待首条用例完成。</p>'}</div>
   </article>`;
 }
@@ -263,8 +273,12 @@ function loadBatchConfig(batch){
   const matches = personalModels.filter(model => model.kind === 'chat' && model.model === batch.model);
   const model = saved || (matches.length === 1 ? matches[0] : null);
   if (model) byId('model').value = model.id;
-  byId('sysPrompt').value = batch.config.system_prompt;
+  loadSystemPrompt(batch.config.system_prompt);
   byId('datasetSelect').value = batch.dataset_id;
+  byId('batchTrack').value = batch.schedule?.track || 'exploratory';
+  byId('batchRepetitions').value = batch.schedule?.repetitions || 10;
+  byId('batchSeed').value = batch.schedule?.seed ?? 42;
+  byId('batchWarmup').checked = batch.schedule?.warmup ?? true;
   selected.clear();
   FRAMEWORKS.filter(item => batch.frameworks.includes(item.id)).forEach(item => selected.add(item.id));
   const cap = batch.config.capabilities || {};
@@ -394,9 +408,14 @@ onSubmit('batchForm', 'batchFeedback', async () => {
   startingBatch = true;
   try {
     const capabilities = collectCapabilities();
+    const comparison_track = byId('batchTrack').value;
     const batch = await api(`/api/datasets/${encodeURIComponent(byId('datasetSelect').value)}/runs`, 'POST', {
       model_config_id:byId('model').value, frameworks:[...selected], system_prompt:byId('sysPrompt').value,
-      embedding_config_id:selectedEmbedding(capabilities), capabilities
+      embedding_config_id:selectedEmbedding(capabilities), capabilities, comparison_track,
+      ...(comparison_track==='exploratory'?{}:{
+        repetitions:Number(byId('batchRepetitions').value), seed:Number(byId('batchSeed').value),
+        warmup:byId('batchWarmup').checked
+      })
     });
     activeBatch = batch.id;
     history.replaceState(null, '', `#datasets?batch=${encodeURIComponent(batch.id)}`);
@@ -440,6 +459,7 @@ byId('docKbSel').addEventListener('change', () => {
 byId('capSettings').addEventListener('change', updateSelection);
 byId('model').addEventListener('change', updateSelection);
 byId('datasetSelect').addEventListener('change', updateBatchControls);
+byId('batchTrack').addEventListener('change', updateBatchControls);
 window.addEventListener('hashchange', () => showView());
 init().then(() => {
   if (renderedBatch) renderBatch(renderedBatch);
