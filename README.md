@@ -5,6 +5,8 @@
 
 ## 快速启动
 
+第一次安装请按 [Windows 部署与首次使用](docs/deployment.md) 创建两个虚拟环境、安装依赖并验证服务。
+
 运行 `start.bat` 启动两个服务。打开网页的「模型管理」，选择对话模型或向量模型，填写
 OpenAI 兼容 API 的基础地址、模型 ID 和 Bearer API 密钥。对话模型访问 `/chat/completions`，
 向量模型访问 `/embeddings`，可点击「测试连接」发起实际请求并查看向量维度。

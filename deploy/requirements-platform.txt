@@ -1,0 +1,9 @@
+fastapi==0.165.0
+uvicorn==0.54.0
+pydantic==2.14.3
+httpx==0.28.1
+openai==3.55.1
+cryptography==50.0.2
+PyYAML==6.0.3
+anyio==4.16.0
+mcp==2.3.0
