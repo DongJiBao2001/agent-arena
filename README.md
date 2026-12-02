@@ -1,5 +1,7 @@
 # Agent Arena — 多框架智能体对比平台
 
+![Agent Arena 项目海报，展示参评框架和评测维度](docs/images/agent-arena-poster.png)
+
 12 个智能体框架和 1 个裸 API 对照组，共享提示词、工具、Skill 和知识库资源，
 统一 trace 与对比面板。
 
