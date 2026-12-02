@@ -1,4 +1,5 @@
 @echo off
+REM Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
 REM Start the Agent Arena platform (port 8010) and the shared MCP resource
 REM server (port 8011). Each service uses its OWN venv: the platform runs on
 REM .venv, the MCP server on .venv-crew (different mcp library versions).

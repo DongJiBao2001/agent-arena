@@ -1,3 +1,5 @@
+# Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
+
 """Run the same audit packets in one Agent, in a serial graph, or in a parallel graph."""
 
 import asyncio

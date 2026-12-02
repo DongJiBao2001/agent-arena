@@ -1,3 +1,5 @@
+# Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
+
 """Run the public MCP, document retrieval and no-resource benchmarks on Arena."""
 import argparse
 import json

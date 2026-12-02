@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+# Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
+
 """AgentScope 2.0.12 standalone service launcher (local dev).
 
 Storage: SQLite (aiosqlite) at ./agentscope_data/agentscope.db

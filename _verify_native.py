@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+# Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
+
 """Inspect one runner's reimbursement trace with a supplied model ID."""
 import argparse
 import json

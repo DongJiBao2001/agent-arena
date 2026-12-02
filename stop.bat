@@ -1,4 +1,5 @@
 @echo off
+REM Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
 REM Stop the Agent Arena services by their listening ports (8010 / 8011).
 setlocal enabledelayedexpansion
 for %%P in (8010 8011) do (

@@ -1,3 +1,5 @@
+# Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
+
 """Run a fixed MAF graph with two concurrent specialists and one synthesis."""
 
 import asyncio

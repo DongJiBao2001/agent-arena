@@ -151,3 +151,8 @@ HTTPS。自建内网服务或代理 DNS 返回虚拟内网地址时，管理员�
 仓库包含源码、测试和内置示例。模型配置、密钥、评测结果、用户文档、用户安装的 Skill 和
 向量缓存都由本地实例管理。新检出需要重建 Python 3.11 虚拟环境。两个服务的解释器
 由 `start.bat` 指定，各执行项的解释器和入口可在 `platform/server.py` 查看。
+
+## 开源许可
+
+本项目采用 [MIT 许可证](LICENSE)。第三方组件说明见 [NOTICE](NOTICE)，源码版权头和检查范围见
+[版权与开源许可 SPEC](docs/specs/copyright-compliance.md)。

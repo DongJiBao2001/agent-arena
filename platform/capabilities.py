@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+# Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
+
 """Shared capability layer: tools, skills, knowledge bases.
 
 Design references AgentScope 2.x:

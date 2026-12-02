@@ -1,3 +1,5 @@
+# Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
+
 """Run Arena benchmarks against a user-supplied Chat Completions endpoint."""
 
 import argparse

@@ -1,0 +1,18 @@
+Agent Arena
+
+Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
+
+Agent Arena is distributed under the MIT License. See LICENSE for the full
+license text.
+
+Third-party software
+
+- The comparison runners use separately installed Python frameworks and local
+  runtimes, including MetaGPT and @deepseek-ai/dsh. Their upstream licenses
+  and copyright notices apply to those components.
+- The dashboard loads Chart.js 4.4.7 from jsDelivr. Chart.js is distributed
+  under the MIT License. Copyright (c) 2014-2024 Chart.js Contributors.
+  https://github.com/chartjs/Chart.js/blob/v4.4.7/LICENSE.md
+
+Keep upstream notices and license texts with any third-party code or assets
+copied into the repository or included in a distribution.

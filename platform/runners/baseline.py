@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+# Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
+
 """Baseline: raw OpenAI-compatible chat completion, no framework."""
 import os
 import sys

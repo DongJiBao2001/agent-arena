@@ -1,3 +1,5 @@
+# Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
+
 """Deterministic cases for comparing Arena runners across task types."""
 
 from parallel_audit import CASE_ID as AUDIT_CASE, SYSTEM_PROMPT as AUDIT_PROMPT, TASK as AUDIT_TASK

@@ -1,3 +1,5 @@
+# Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
+
 """Run MAF Magentic with calculator and policy specialists."""
 
 import asyncio

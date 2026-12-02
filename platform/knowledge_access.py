@@ -1,3 +1,5 @@
+# Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
+
 """Run-scoped retrieval shared by both MCP and central tool adapters."""
 import json
 import os

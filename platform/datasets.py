@@ -1,3 +1,5 @@
+# Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
+
 """Portable benchmark cases, deterministic grading and persisted batch progress."""
 import json
 import re

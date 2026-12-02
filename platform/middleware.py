@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+# Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
+
 """Shared middleware layer for the Arena platform.
 
 Design borrowed from AgentScope 2.x MiddlewareBase:

@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+# Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
+
 """DeepSeek Harness (dsh) runner — framework #13.
 
 dsh is a Node/TypeScript agent harness ("everything is a plugin", Cordis).

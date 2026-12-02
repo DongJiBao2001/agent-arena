@@ -1,3 +1,5 @@
+// Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
+
 const views = ['compare', 'models', 'resources', 'datasets', 'history'];
 const batchLabels = {running:'执行中', completed:'已完成', failed:'失败', interrupted:'已中断'};
 let activeBatch = '';

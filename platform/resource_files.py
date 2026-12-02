@@ -1,3 +1,5 @@
+# Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
+
 """Atomic writes for files shared by the Arena and MCP processes."""
 import json
 import os

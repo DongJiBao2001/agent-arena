@@ -1,3 +1,5 @@
+# Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
+
 """Browser-owned model configurations and controlled upstream requests."""
 import hashlib
 import ipaddress

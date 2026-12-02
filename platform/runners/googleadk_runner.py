@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+# Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
+
 """Google ADK runner: LlmAgent via LiteLlm bridge to OpenAI-compatible gateway."""
 import asyncio
 import os
